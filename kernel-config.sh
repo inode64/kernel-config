@@ -4633,6 +4633,29 @@ add_native_arch_candidate() {
     fi
 }
 
+# SCSI_LOWLEVEL is the menu of host adapter drivers: the `if SCSI_LOWLEVEL && SCSI`
+# block of drivers/scsi/Kconfig and the files it sources. sd, sr, sg and the transport
+# classes sit outside it, so a disk behind AHCI, USB storage or virtio does not need it.
+scsi_lowlevel_driver() {
+    local sym="$1" entry
+    local -a block=()
+    mapfile -t block < <(awk '
+        /^if SCSI_LOWLEVEL/ { inside = 1; print "if"; next }
+        /^endif # SCSI_LOWLEVEL/ { inside = 0 }
+        inside && $1 ~ /^(config|menuconfig)$/ { print "=" $2 }
+        inside && $1 == "source" { gsub(/"/, "", $2); print $2 }
+    ' "$KSRCDIR/drivers/scsi/Kconfig" 2>/dev/null)
+    # A tree without the block markers keeps the parent.
+    [[ "${block[0]:-}" == if ]] || return 0
+    for entry in "${block[@]:1}"; do
+        [[ "$entry" == "=$sym" ]] && return 0
+        if [[ "$entry" != =* ]] && grep -qE "^(menu)?config $sym\$" "$KSRCDIR/$entry" 2>/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 add_native_arch_driver_parents() {
     local sym="$1" source="${MODULE_SYMBOL_KBUILD[$1]:-}" parent directory
     local -a parents=()
@@ -4643,7 +4666,10 @@ add_native_arch_driver_parents() {
         drivers/net/phy/*) parents=(NET NETDEVICES PHYLIB) ;;
         drivers/usb/*) parents=(USB_SUPPORT USB) ;;
         drivers/ata/*) parents=(BLOCK SCSI ATA) ;;
-        drivers/scsi/*) parents=(BLOCK SCSI SCSI_LOWLEVEL) ;;
+        drivers/scsi/*)
+            parents=(BLOCK SCSI)
+            if scsi_lowlevel_driver "$sym"; then parents+=(SCSI_LOWLEVEL); fi
+            ;;
         drivers/nvme/*) parents=(BLOCK) ;;
         drivers/mmc/*) parents=(MMC) ;;
         drivers/md/*) parents=(BLOCK MD) ;;

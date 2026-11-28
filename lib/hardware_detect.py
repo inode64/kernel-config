@@ -103,7 +103,9 @@ class Aliases:
 BUS_PARENTS = {
     "pci": ("PCI",), "pci_express": ("PCI", "PCIEPORTBUS"),
     "usb": ("USB_SUPPORT", "USB"),
-    "scsi": ("BLOCK", "SCSI", "SCSI_LOWLEVEL"),
+    # A SCSI device needs no host adapter menu: AHCI, USB storage and NVMe are
+    # outside SCSI_LOWLEVEL. The shell adds it for drivers inside that menu.
+    "scsi": ("BLOCK", "SCSI"),
     "ata": ("BLOCK", "SCSI", "ATA"), "nvme": ("BLOCK",),
     "i2c": ("I2C",), "i3c": ("I3C",), "spi": ("SPI",),
     "hid": ("INPUT", "HID"), "serio": ("INPUT", "SERIO"),

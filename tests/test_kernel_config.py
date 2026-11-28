@@ -2613,6 +2613,56 @@ config HID_LED
         self.assertEqual(self.config.read_text(), self.baseline)
         self.assertEqual(set(self.tree.glob(".config.bak.*")), backups)
 
+    def test_native_arch_requests_the_scsi_lowlevel_menu_only_for_host_adapters(self):
+        self.add_symbols("MODULES", "BLOCK", "PCI")
+        self.add_kconfig('''
+            config SCSI
+            \ttristate "SCSI device support"
+            config BLK_DEV_SD
+            \ttristate "SCSI disk support"
+            menuconfig SCSI_LOWLEVEL
+            \tbool "SCSI low-level drivers"
+            if SCSI_LOWLEVEL && SCSI
+            config TEST_HBA
+            \ttristate "Test host adapter"
+            source "drivers/scsi/testraid/Kconfig"
+            endif # SCSI_LOWLEVEL
+        ''', "drivers/scsi/Kconfig")
+        self.add_kconfig('config TEST_RAID\n\ttristate "Test RAID adapter"\n',
+                         "drivers/scsi/testraid/Kconfig")
+        (self.tree / "drivers/scsi/Makefile").write_text(
+            "obj-$(CONFIG_BLK_DEV_SD) += sd_mod.o\nsd_mod-objs := sd.o\n"
+            "obj-$(CONFIG_TEST_HBA) += test_hba.o\n")
+        (self.tree / "drivers/scsi/testraid/Makefile").write_text("obj-$(CONFIG_TEST_RAID) += test_raid.o\n")
+        self.set_baseline_symbols(MODULES="y", BLOCK="y", PCI="y", SCSI="y", BLK_DEV_SD="n",
+                                  SCSI_LOWLEVEL="n", TEST_HBA="n", TEST_RAID="n")
+        env = self.make_host_root()
+        host = Path(env["KC_HOST_ROOT"])
+
+        def bound(device, driver, module):
+            (host / device).mkdir(parents=True)
+            (host / f"sys/bus/{driver}").mkdir(parents=True, exist_ok=True)
+            (host / f"sys/bus/{driver}/module").symlink_to(f"/sys/module/{module}")
+            (host / device / "driver").symlink_to(f"/sys/bus/{driver}")
+            return host / device
+
+        # A disk behind AHCI or USB storage: sd only.
+        disk = bound("sys/bus/scsi/devices/0:0:0:0", "scsi/drivers/sd", "sd_mod")
+        (disk / "type").write_text("0\n")
+        self.assert_success(self.run_script("--strict", "--native-arch", env=env))
+        self.assert_symbol("BLK_DEV_SD", "y")
+        self.assert_symbol("SCSI_LOWLEVEL", "n")
+        for bdf, driver, module, sym in (("0000:01:00.0", "test_hba", "test_hba", "TEST_HBA"),
+                                         ("0000:02:00.0", "test_raid", "test_raid", "TEST_RAID")):
+            with self.subTest(driver=driver):
+                self.config.write_text(self.baseline)
+                adapter = bound(f"sys/bus/pci/devices/{bdf}", f"pci/drivers/{driver}", module)
+                (adapter / "class").write_text("0x010400\n")
+                self.assert_success(self.run_script("--strict", "--native-arch", env=env))
+                self.assert_symbol(sym, "m")
+                self.assert_symbol("SCSI_LOWLEVEL", "y")
+                (adapter / "driver").unlink()
+
     def test_native_arch_driver_modes_select_conflicts_and_rollback(self):
         self.add_symbols("MODULES")
         self.add_kconfig('''

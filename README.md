@@ -437,7 +437,10 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
   `msi_irqs`; posted MSI has the stronger `NATIVE_CPU` checks above.
 
   Candidates and their subsystem/vendor menus are checked with `olddefconfig`
-  on a separate temporary config before becoming requests. A device whose ACPI,
+  on a separate temporary config before becoming requests. `SCSI_LOWLEVEL` is
+  only requested for host adapter drivers inside its menu; `sd`, `sr` and `sg`
+  are outside it, so disks behind AHCI, USB storage or virtio do not request
+  it. A device whose ACPI,
   I2C, WMI, platform, PCI or USB id was searched in the target tree and has no
   driver is reported as unsupported. A WMI driver whose probe returns
   `-ENODEV` unless `dmi_check_system()` matches its table (`asus_wmi_sensors`
