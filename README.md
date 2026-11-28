@@ -436,7 +436,11 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
   Candidates and their subsystem/vendor menus are checked with `olddefconfig`
   on a separate temporary config before becoming requests. A device whose ACPI,
   I2C, WMI, platform, PCI or USB id was searched in the target tree and has no
-  driver is reported as unsupported. Aliases that were not searched, ambiguous
+  driver is reported as unsupported. A WMI driver whose probe returns
+  `-ENODEV` unless `dmi_check_system()` matches its table (`asus_wmi_sensors`
+  binds the GUID of every ASUS board but supports only the boards it lists) is
+  reported as `dmi-gated` when no entry of that table fits the host's
+  `/sys/class/dmi/id` strings; without DMI data the match stands. Aliases that were not searched, ambiguous
   matches, missing Kbuild mappings and unavailable dependencies are reported
   for manual review. Hidden symbols are left to Kconfig. Explicit symbol
   settings and protected values take precedence; detected drivers can restore

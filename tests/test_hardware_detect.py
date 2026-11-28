@@ -581,6 +581,68 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(len(unresolved), 1)
         self.assertIn("of:Nno-suchTno-such", unresolved[0])
 
+    def test_wmi_driver_gated_by_a_dmi_table_needs_a_listed_board(self):
+        srcdir = self.root / "linux"
+        hwmon = srcdir / "drivers/hwmon"
+        hwmon.mkdir(parents=True)
+        (hwmon / "Makefile").write_text("obj-$(CONFIG_SENSORS_ASUS_WMI) += asus_wmi_sensors.o\n")
+        # Reduced from drivers/hwmon/asus_wmi_sensors.c: the vendor string lives in
+        # the macro, so each entry only names a board.
+        (hwmon / "asus_wmi_sensors.c").write_text(
+            '#define ASUSWMI_MONITORING_GUID "466747A0-70EC-11DE-8A39-0800200C9A66"\n'
+            "#define DMI_EXACT_MATCH_ASUS_BOARD_NAME(name) {\t\\\n"
+            '\t.matches = { DMI_EXACT_MATCH(DMI_BOARD_VENDOR, "ASUSTeK COMPUTER INC."),\t\\\n'
+            "\t\tDMI_EXACT_MATCH(DMI_BOARD_NAME, name), }, }\n"
+            "static const struct dmi_system_id asus_wmi_dmi_table[] = {\n"
+            '\tDMI_EXACT_MATCH_ASUS_BOARD_NAME("PRIME X399-A"),\n'
+            "#if 0\n"
+            '\tDMI_EXACT_MATCH_ASUS_BOARD_NAME("ROG ZENITH EXTREME"), /* comment, */\n'
+            "#endif\n"
+            "\t{}\n"
+            "};\n"
+            "static int asus_wmi_probe(struct wmi_device *wdev, const void *context)\n{\n"
+            "\tif (!dmi_check_system(asus_wmi_dmi_table))\n\t\treturn -ENODEV;\n"
+            "\treturn 0;\n}\n"
+            "static const struct wmi_device_id asus_wmi_id_table[] = {\n"
+            "\t{ ASUSWMI_MONITORING_GUID, NULL }, { }\n};\n"
+        )
+        modalias = "wmi:466747A0-70EC-11DE-8A39-0800200C9A66"
+        self.write("sys/bus/wmi/devices/466747A0-70EC-11DE-8A39-0800200C9A66-3/modalias",
+                   modalias + "\n")
+        self.write("sys/class/dmi/id/board_vendor", "ASUSTeK COMPUTER INC.\n")
+        self.write("sys/class/dmi/id/sys_vendor", "ASUS\n")
+
+        def discovered():
+            raw = discover(Host(self.root), kernel_srcdir=srcdir)
+            notices = [ev for kind, value, ev in raw if (kind, value) == ("notice", "dmi-gated")]
+            return {(kind, value) for kind, value, _ in raw}, notices
+
+        # The probe returns -ENODEV on this board; nct6775 reads its sensors instead.
+        self.write("sys/class/dmi/id/board_name", "PRIME B550M-K\n")
+        facts, notices = discovered()
+        self.assertNotIn(("module", "asus_wmi_sensors"), facts)
+        self.assertEqual(len(notices), 1)
+        self.assertIn("asus_wmi_dmi_table", notices[0])
+        # The same answer when the running kernel's modules.alias names the driver.
+        self.write("proc/sys/kernel/osrelease", "test-kernel\n")
+        self.write("lib/modules/test-kernel/modules.alias",
+                   "alias wmi:466747A0-70EC-11DE-8A39-0800200C9A66* asus_wmi_sensors\n")
+        facts, notices = discovered()
+        self.assertNotIn(("module", "asus_wmi_sensors"), facts)
+        self.assertEqual(len(notices), 1)
+
+        for board in ("PRIME X399-A", "ROG ZENITH EXTREME"):
+            with self.subTest(board=board):
+                self.write("sys/class/dmi/id/board_name", board + "\n")
+                facts, notices = discovered()
+                self.assertIn(("module", "asus_wmi_sensors"), facts)
+                self.assertEqual(notices, [])
+        # Without DMI identity the table cannot be checked, so the match stands.
+        for field in ("board_name", "board_vendor", "sys_vendor"):
+            (self.root / "sys/class/dmi/id" / field).unlink()
+        facts, notices = discovered()
+        self.assertIn(("module", "asus_wmi_sensors"), facts)
+
     def test_platform_devices_enable_real_drivers_and_skip_synthetic_ones(self):
         srcdir = self.root / "linux"
         gpio = srcdir / "drivers/gpio"

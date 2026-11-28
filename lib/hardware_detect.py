@@ -216,6 +216,13 @@ SECONDARY_FS_KCONFIG = {
 }
 BOOT_MOUNTPOINTS = frozenset({"/", "/boot", "/efi", "/boot/efi"})
 
+# The /sys/class/dmi/id fields that DMI_MATCH() tables compare.
+DMI_ID_FIELDS = (
+    "sys_vendor", "product_name", "product_version", "product_family", "product_sku",
+    "board_vendor", "board_name", "board_version", "bios_vendor", "bios_version",
+    "chassis_vendor", "chassis_type",
+)
+
 GENERIC_DMI_BOARDS = frozenset({
     "default string", "to be filled by o.e.m.", "system product name",
     "base board product name", "none", "n/a", "not applicable",
@@ -252,6 +259,7 @@ class SourceResolver:
         self.root = Path(kernel_srcdir)
         self._dir_files = {}
         self._kbuild_cache = {}
+        self._wmi_sources = {}
 
     def _iter_c_files(self, rel_dirs):
         for rel_dir in rel_dirs:
@@ -356,9 +364,43 @@ class SourceResolver:
             for cfile, text in self._iter_c_files(SOURCE_SCAN_DIRS["wmi"]):
                 if (any(marker in text for marker in ("wmi_device_id", "wmi_driver", "MODULE_ALIAS"))
                         and pattern.search(text)):
-                    modules.update(self._modules_for_source(cfile))
+                    for module in self._modules_for_source(cfile):
+                        modules.add(module)
+                        self._wmi_sources.setdefault(module, text)
             return sorted(modules)
         return []
+
+    def wmi_dmi_rejection(self, module, identity):
+        """Name the DMI table that makes a matched WMI driver reject this host.
+
+        A vendor publishes the same WMI GUID on every board, and some drivers
+        bound to it return -ENODEV unless the board is in their DMI table
+        (asus_wmi_sensors). An entry counts as matching when each of its
+        strings occurs in some DMI field, as DMI_MATCH compares substrings.
+        Anything that cannot be read that way keeps the driver.
+        """
+        text = self._wmi_sources.get(module, "")
+        gate = re.search(
+            r"if\s*\(\s*!\s*dmi_(?:check_system|first_match)\s*\(\s*(\w+)\s*\)\s*\)\s*"
+            r"return\s+-ENODEV\b", text)
+        values = [value for value in identity if value]
+        if not gate or not values:
+            return ""
+        table = re.search(
+            rf"\bdmi_system_id\s+{re.escape(gate.group(1))}\s*\[\s*\]\s*=\s*\{{(.*?)\n\}};",
+            text, re.S)
+        if not table:
+            return ""
+        body = re.sub(r"/\*.*?\*/|//[^\n]*|^\s*#[^\n]*", "", table.group(1), flags=re.S | re.M)
+        for entry in _top_level_items(body):
+            strings = re.findall(r'"((?:[^"\\]|\\.)*)"', entry)
+            if not strings:
+                if re.sub(r"[{}\s]", "", entry):
+                    return ""
+                continue
+            if all(any(string in value for value in values) for string in strings):
+                return ""
+        return gate.group(1)
 
     def match_platform(self, name):
         """Return (module, source) pairs for a platform: modalias name."""
@@ -795,6 +837,30 @@ def _bus_modalias(modalias):
                 or re.fullmatch(r"usb:v[0-9A-Fa-f]{4}p[0-9A-Fa-f]{4}.*", modalias))
 
 
+def _top_level_items(body):
+    """Split a C initializer list on the commas outside nested braces and strings."""
+    items, depth, start, quoted, escaped = [], 0, 0, False, False
+    for index, char in enumerate(body):
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "({[":
+            depth += 1
+        elif char in ")}]":
+            depth -= 1
+        elif char == "," and depth == 0:
+            items.append(body[start:index])
+            start = index + 1
+    items.append(body[start:])
+    return [item.strip() for item in items if item.strip()]
+
+
 def _is_structural_acpi_modalias(modalias):
     if not modalias.startswith("acpi:"):
         return False
@@ -830,6 +896,20 @@ def discover(host, kernel_srcdir=None):
         if re.fullmatch(r"[A-Za-z0-9_]+", name):
             emitted_modules.add(name)
             add("builtin" if name in aliases.builtin else "module", name, evidence)
+
+    dmi_identity = [host.read(f"/sys/class/dmi/id/{field}") for field in DMI_ID_FIELDS]
+
+    def dmi_gated(path, module, modalias):
+        """Report an unbound WMI match whose probe would reject this board."""
+        if not source_resolver or not modalias.startswith("wmi:"):
+            return False
+        # Records the GUID's sources also when the module came from modules.alias.
+        source_resolver.match_modalias(modalias)
+        table = source_resolver.wmi_dmi_rejection(module.replace("-", "_"), dmi_identity)
+        if table:
+            add("notice", "dmi-gated",
+                f"{path}: {modalias} -> {module} probes only the boards in {table}")
+        return bool(table)
 
     for namespace in ("bus", "class", "subsystem"):
         for subsystem in host.children(f"/sys/{namespace}"):
@@ -1085,6 +1165,8 @@ def discover(host, kernel_srcdir=None):
                 if source_resolver:
                     src_matches = source_resolver.match_modalias(modalias)
                     if len(src_matches) == 1:
+                        if dmi_gated(path, src_matches[0], modalias):
+                            continue
                         emit_module(src_matches[0], f"{path} (kernel source match for {modalias})")
                         if modalias.startswith("acpi:"):
                             hid = next((part for part in modalias[5:].split(":") if part), "")
@@ -1112,6 +1194,8 @@ def discover(host, kernel_srcdir=None):
                     seen_unresolved.add(modalias)
                     add("notice", "unresolved-alias", f"{path}: {modalias}")
         if module:
+            if not driver and dmi_gated(path, module, modalias):
+                continue
             emit_module(module, f"{path} ({'bound driver' if driver else 'modalias'})")
 
     if source_resolver and pending_bus:
