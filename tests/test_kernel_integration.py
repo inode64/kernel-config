@@ -1159,7 +1159,8 @@ class KernelIntegrationTests(unittest.TestCase):
         (dmi / "sys_vendor").write_text("ASUS\n")
         (dmi / "product_name").write_text("Workstation\n")
         (dmi / "board_name").write_text("PRIME X670-P WIFI\n")
-        # Unbound ACPI GPIO, WMI BMOF, and active ACPI power button.
+        # Unbound ACPI GPIO, WMI sensors, the WMI Binary MOF (firmware data,
+        # left out) and an active ACPI power button.
         for dev, mod in (
             ("AMDIF031:01", "acpi:AMDIF031:"),
             ("PNP0C0C:00", "acpi:PNP0C0C:"),
@@ -1168,9 +1169,11 @@ class KernelIntegrationTests(unittest.TestCase):
             p.mkdir(parents=True)
             (p / "status").write_text("15\n")
             (p / "modalias").write_text(mod + "\n")
-        wmi = host / "sys/bus/wmi/devices/05901221"
-        wmi.mkdir(parents=True)
-        (wmi / "modalias").write_text("wmi:05901221-D566-11D1-B2F0-00A0C9062910\n")
+        for dev, guid in (("05901221", "05901221-D566-11D1-B2F0-00A0C9062910"),
+                          ("8F1F6435", "8F1F6435-9F42-42C8-BADC-0E9424F20C9A")):
+            wmi = host / f"sys/bus/wmi/devices/{dev}"
+            wmi.mkdir(parents=True)
+            (wmi / "modalias").write_text(f"wmi:{guid}\n")
         # Active powercap RAPL domain.
         (host / "sys/class/powercap/intel-rapl:0").mkdir(parents=True)
         # TPM 2.0 on CRB transport only.
@@ -1184,7 +1187,7 @@ class KernelIntegrationTests(unittest.TestCase):
             FTRACE="y", BRANCH_PROFILE_NONE="y",
             GPIOLIB="y", GPIO_AMDPT="n",
             ACPI_WMI="y", X86_PLATFORM_DEVICES="y", WMI_BMOF="n",
-            HWMON="y", SENSORS_NCT6775="n",
+            HWMON="y", SENSORS_NCT6775="n", SENSORS_HP_WMI="n",
             POWERCAP="n", INTEL_RAPL="n",
             ACPI_BUTTON="n",
             TCG_TPM="n", TCG_CRB="n", TCG_TIS="n", TCG_VTPM_PROXY="n",
@@ -1198,7 +1201,8 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_values(
             FTRACE="n",
             GPIO_AMDPT="m",
-            WMI_BMOF="m",
+            WMI_BMOF="n",
+            SENSORS_HP_WMI="m",
             SENSORS_NCT6775="m",
             POWERCAP="y",
             INTEL_RAPL="m",

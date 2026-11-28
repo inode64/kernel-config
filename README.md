@@ -409,7 +409,10 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
   ACPI platform id also requests `X86_AMD_PLATFORM_DEVICE`, which publishes
   the clock the UART driver consumes. The x86 `pcspkr` platform device is
   registered on every boot and is not treated as hardware; `PNP0800` requests
-  `INPUT_PCSPKR`. An EFI RTC node on x86 is reported as unsupported because
+  `INPUT_PCSPKR`. The WMI Binary MOF object
+  (`05901221-D566-11D1-B2F0-00A0C9062910`) is not hardware either: it describes
+  the firmware's WMI interfaces for driver writers, so an unbound one is
+  reported as `firmware-data` instead of requesting `WMI_BMOF`. An EFI RTC node on x86 is reported as unsupported because
   `RTC_DRV_EFI` depends on `!X86`. Platform drivers that depend on `DEBUG_FS`
   are reported and left disabled. Disabled ACPI devices
   (`status=0`) and ACPI companion nodes whose `physical_node` is already bound

@@ -533,6 +533,12 @@ class HardwareTests(unittest.TestCase):
             "obj-$(CONFIG_SENSORS_LM75) += lm75.o\n"
             "nct6775-objs := nct6775-platform.o\n"
             "obj-$(CONFIG_SENSORS_NCT6775) += nct6775.o\n"
+            "obj-$(CONFIG_SENSORS_HP_WMI) += hp-wmi-sensors.o\n"
+        )
+        (hwmon_dir / "hp-wmi-sensors.c").write_text(
+            '#define HP_WMI_NUMERIC_SENSOR_GUID "8F1F6435-9F42-42C8-BADC-0E9424F20C9A"\n'
+            "static const struct wmi_device_id hp_wmi_sensors_id_table[] = {\n"
+            "\t{ HP_WMI_NUMERIC_SENSOR_GUID, NULL }, {} };\n"
         )
         (hwmon_dir / "lm75.c").write_text(
             'static const struct i2c_device_id lm75_ids[] = { { "lm75", 0 }, {} };\n'
@@ -564,7 +570,9 @@ class HardwareTests(unittest.TestCase):
         self.write("sys/bus/acpi/devices/AMDIF031:00/status", "15\n")
         self.write("sys/bus/acpi/devices/AMDIF031:00/modalias", "acpi:AMDIF031:\n")
         self.write("sys/bus/i2c/devices/0-0048/modalias", "i2c:lm75\n")
-        self.write("sys/bus/wmi/devices/05901221/modalias", "wmi:05901221-D566-11D1-B2F0-00A0C9062910\n")
+        self.write("sys/bus/wmi/devices/8F1F6435/modalias", "wmi:8F1F6435-9F42-42C8-BADC-0E9424F20C9A\n")
+        # The Binary MOF describes the firmware's WMI interfaces; it is not a device.
+        self.write("sys/bus/wmi/devices/05901221/modalias", "wmi:05901221-d566-11d1-b2f0-00a0c9062910\n")
         self.write("sys/bus/wmi/devices/0B3CBB35/modalias", "wmi:0B3CBB35-E3C2-45ED-91C2-4C5A6D195D1C\n")
         # OpenFirmware aliases are outside the source scan and stay unresolved.
         self.write("sys/bus/platform/devices/no-such/modalias", "of:Nno-suchTno-such\n")
@@ -572,8 +580,12 @@ class HardwareTests(unittest.TestCase):
 
         raw = discover(Host(self.root), kernel_srcdir=srcdir)
         facts = {(kind, value) for kind, value, _ in raw}
-        for mod in ("i2c_designware_platform", "gpio_amdpt", "lm75", "wmi_bmof", "nct6775"):
+        for mod in ("i2c_designware_platform", "gpio_amdpt", "lm75", "hp_wmi_sensors", "nct6775"):
             self.assertIn(("module", mod), facts)
+        self.assertNotIn(("module", "wmi_bmof"), facts)
+        firmware = [ev for kind, value, ev in raw if (kind, value) == ("notice", "firmware-data")]
+        self.assertEqual(len(firmware), 1)
+        self.assertIn("05901221", firmware[0])
         ambiguous = [ev for kind, value, ev in raw if (kind, value) == ("notice", "ambiguous-source-match")]
         self.assertEqual(len(ambiguous), 1)
         self.assertIn("asus_armoury asus_nb_wmi", ambiguous[0])

@@ -3526,7 +3526,8 @@ config HID_LED
 
     def test_native_arch_resolves_unbound_devices_from_kernel_sources(self):
         self.add_symbols("MODULES", "BLK_DEV_INITRD", "I2C", "HWMON", "ACPI", "ACPI_WMI", "X86_PLATFORM_DEVICES")
-        self.add_symbols("I2C_DESIGNWARE_PLATFORM", "SENSORS_NCT6775", "WMI_BMOF", kind="tristate")
+        self.add_symbols("I2C_DESIGNWARE_PLATFORM", "SENSORS_NCT6775", "DELL_WMI_DDV", "WMI_BMOF",
+                         kind="tristate")
         i2c_dir = self.tree / "drivers/i2c/busses"
         i2c_dir.mkdir(parents=True)
         (i2c_dir / "Makefile").write_text(
@@ -3548,14 +3549,20 @@ config HID_LED
         )
         wmi_dir = self.tree / "drivers/platform/x86"
         wmi_dir.mkdir(parents=True)
-        (wmi_dir / "Makefile").write_text("obj-$(CONFIG_WMI_BMOF) += wmi-bmof.o\n")
+        (wmi_dir / "Makefile").write_text(
+            "obj-$(CONFIG_DELL_WMI_DDV) += dell-wmi-ddv.o\n"
+            "obj-$(CONFIG_WMI_BMOF) += wmi-bmof.o\n"
+        )
+        (wmi_dir / "dell-wmi-ddv.c").write_text(
+            'static const struct wmi_device_id id[] = { { "8A42EA14-4F2A-FD45-6422-0087F7A7E608" }, {} };\n'
+        )
         (wmi_dir / "wmi-bmof.c").write_text(
             'static const struct wmi_device_id id[] = { { "05901221-D566-11D1-B2F0-00A0C9062910" }, {} };\n'
         )
         self.set_baseline_symbols(
             MODULES="y", BLK_DEV_INITRD="y", I2C="n", HWMON="n",
             ACPI="y", ACPI_WMI="n", X86_PLATFORM_DEVICES="n",
-            I2C_DESIGNWARE_PLATFORM="n", SENSORS_NCT6775="n", WMI_BMOF="n",
+            I2C_DESIGNWARE_PLATFORM="n", SENSORS_NCT6775="n", DELL_WMI_DDV="n", WMI_BMOF="n",
         )
         env = self.make_host_root()
         host = Path(env["KC_HOST_ROOT"])
@@ -3563,6 +3570,7 @@ config HID_LED
             ("sys/bus/acpi/devices/AMDI0010:00/status", "15\n"),
             ("sys/bus/acpi/devices/AMDI0010:00/modalias", "acpi:AMDI0010:\n"),
             ("sys/bus/wmi/devices/05901221/modalias", "wmi:05901221-D566-11D1-B2F0-00A0C9062910\n"),
+            ("sys/bus/wmi/devices/8A42EA14/modalias", "wmi:8A42EA14-4F2A-FD45-6422-0087F7A7E608\n"),
             ("sys/class/dmi/id/board_name", "EXAMPLE X670 BOARD\n"),
         ):
             target = host / path
@@ -3575,7 +3583,9 @@ config HID_LED
         self.assert_symbol("X86_PLATFORM_DEVICES", "y")
         self.assert_symbol("I2C_DESIGNWARE_PLATFORM", "m")
         self.assert_symbol("SENSORS_NCT6775", "m")
-        self.assert_symbol("WMI_BMOF", "m")
+        self.assert_symbol("DELL_WMI_DDV", "m")
+        # Binary MOF is firmware metadata, not hardware.
+        self.assert_symbol("WMI_BMOF", "n")
 
 
 class ModuleRestorationTests(unittest.TestCase):

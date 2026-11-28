@@ -190,6 +190,10 @@ ACPI_KNOWN_DRIVERS = {
 # Platform devices created on every boot, independent of the hardware.
 SYNTHETIC_PLATFORM_DEVICES = frozenset({"pcspkr"})
 
+# WMI objects that describe the firmware, not a device: wmi-bmof exports the
+# Binary MOF, the description of the WMI interfaces, for writing drivers.
+FIRMWARE_DATA_WMI_GUIDS = frozenset({"05901221-D566-11D1-B2F0-00A0C9062910"})
+
 # Local and network filesystems detected from /proc/self/mountinfo.
 LOCAL_FS_KCONFIG = {
     "ext4": ("EXT4_FS",),
@@ -1164,6 +1168,10 @@ def discover(host, kernel_srcdir=None):
         if handled:
             continue
         if "acpi" in subsystems and not driver and not module and _acpi_physical_node_bound(host, path):
+            continue
+        if not driver and modalias.startswith("wmi:") and modalias[4:].upper() in FIRMWARE_DATA_WMI_GUIDS:
+            add("notice", "firmware-data",
+                f"{path}: {modalias} is the firmware's Binary MOF, not a device")
             continue
 
         candidates = aliases.match(modalias) if modalias else set()
