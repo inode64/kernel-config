@@ -643,6 +643,69 @@ class HardwareTests(unittest.TestCase):
         facts, notices = discovered()
         self.assertIn(("module", "asus_wmi_sensors"), facts)
 
+    def test_acpi_gpio_controllers_need_a_firmware_connection(self):
+        srcdir = self.root / "linux"
+        pinctrl = srcdir / "drivers/pinctrl"
+        pinctrl.mkdir(parents=True)
+        (pinctrl / "Makefile").write_text("obj-$(CONFIG_PINCTRL_AMD) += pinctrl-amd.o\n")
+        (pinctrl / "pinctrl-amd.c").write_text(
+            'static const struct acpi_device_id amd_gpio_acpi_match[] = { { "AMDI0030", 0 }, {} };\n'
+            "MODULE_DEVICE_TABLE(acpi, amd_gpio_acpi_match);\n")
+        gpio = srcdir / "drivers/gpio"
+        gpio.mkdir(parents=True)
+        (gpio / "Makefile").write_text("obj-$(CONFIG_GPIO_AMDPT) += gpio-amdpt.o\n")
+        (gpio / "gpio-amdpt.c").write_text(
+            'static const struct acpi_device_id pt_gpio_acpi_match[] = { { "AMDIF030", 0 }, {} };\n'
+            "MODULE_DEVICE_TABLE(acpi, pt_gpio_acpi_match);\n")
+        for device, acpi_path in (("AMDI0030:00", "\\_SB_.GPIO"), ("AMDIF030:00", "\\_SB_.PTIO")):
+            self.write(f"sys/bus/acpi/devices/{device}/status", "15\n")
+            self.write(f"sys/bus/acpi/devices/{device}/path", acpi_path + "\n")
+            self.write(f"sys/bus/acpi/devices/{device}/modalias", f"acpi:{device[:8]}:\n")
+
+        def gpio_resource(source, kind=0):
+            # Revision 1, flags, pin table at byte 23, then the controller name.
+            name = source.encode() + b"\0"
+            header = bytes((1, kind)) + bytes(9) + (23).to_bytes(2, "little") + b"\0" \
+                + (25).to_bytes(2, "little") + (25 + len(name)).to_bytes(2, "little") + bytes(2)
+            body = header + (5).to_bytes(2, "little") + name
+            return b"\x8c" + len(body).to_bytes(2, "little") + body
+
+        tables = self.root / "sys/firmware/acpi/tables"
+        tables.mkdir(parents=True)
+        (tables / "DSDT").write_bytes(b"DSDT" + bytes(32) + gpio_resource("\\_SB.GPIO") + b"\x79\0")
+        (tables / "SSDT1").write_bytes(b"SSDT" + bytes(32) + gpio_resource("^GPIO", kind=1))
+
+        def discovered():
+            raw = discover(Host(self.root), kernel_srcdir=srcdir)
+            notices = [ev for kind, value, ev in raw if (kind, value) == ("notice", "gpio-unconnected")]
+            return {(kind, value) for kind, value, _ in raw}, notices
+
+        facts, notices = discovered()
+        self.assertIn(("module", "pinctrl_amd"), facts)
+        self.assertNotIn(("module", "gpio_amdpt"), facts)
+        self.assertEqual(len(notices), 1)
+        self.assertIn("\\_SB_.PTIO", notices[0])
+        # A platform node finds its controller through the firmware node.
+        (self.root / "sys/bus/acpi/devices/AMDIF030:00/modalias").unlink()
+        self.write("sys/bus/platform/devices/AMDIF030:00/modalias", "acpi:AMDIF030:AMDIF030:\n")
+        self.link("sys/bus/platform/devices/AMDIF030:00/firmware_node",
+                  "/sys/bus/acpi/devices/AMDIF030:00")
+        facts, notices = discovered()
+        self.assertNotIn(("module", "gpio_amdpt"), facts)
+        self.assertEqual(len(notices), 1)
+        # _AEI events are not attributed to a controller, so every one stays.
+        (tables / "dynamic").mkdir()
+        (tables / "dynamic/SSDT9").write_bytes(b"SSDT" + bytes(32) + b"\x14\x08_AEI\0")
+        facts, notices = discovered()
+        self.assertIn(("module", "gpio_amdpt"), facts)
+        self.assertEqual(notices, [])
+        # Unreadable tables (they are root-only) keep the driver too.
+        for table in ("DSDT", "SSDT1", "dynamic/SSDT9"):
+            (tables / table).unlink()
+        facts, notices = discovered()
+        self.assertIn(("module", "pinctrl_amd"), facts)
+        self.assertIn(("module", "gpio_amdpt"), facts)
+
     def test_platform_devices_enable_real_drivers_and_skip_synthetic_ones(self):
         srcdir = self.root / "linux"
         gpio = srcdir / "drivers/gpio"

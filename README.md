@@ -440,7 +440,13 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
   `-ENODEV` unless `dmi_check_system()` matches its table (`asus_wmi_sensors`
   binds the GUID of every ASUS board but supports only the boards it lists) is
   reported as `dmi-gated` when no entry of that table fits the host's
-  `/sys/class/dmi/id` strings; without DMI data the match stands. Aliases that were not searched, ambiguous
+  `/sys/class/dmi/id` strings; without DMI data the match stands. An unbound
+  ACPI GPIO or pin controller (`gpio_*`/`pinctrl_*` driver) is reported as
+  `gpio-unconnected` when no `GpioInt`/`GpioIo` resource in the DSDT or SSDTs
+  names it: a desktop chipset GPIO block such as the AMD Promontory one
+  (`AMDIF030`, `GPIO_AMDPT`) often has nothing wired to it. The tables are
+  readable only by root; without them, or with any `_AEI` event method, the
+  controller is kept. Aliases that were not searched, ambiguous
   matches, missing Kbuild mappings and unavailable dependencies are reported
   for manual review. Hidden symbols are left to Kconfig. Explicit symbol
   settings and protected values take precedence; detected drivers can restore

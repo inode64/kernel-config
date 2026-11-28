@@ -801,6 +801,52 @@ def _discover_mounts(host, symbols, modsymbols):
                 symbols(("NFS_V4_2",), f"{evidence} vers=4.2")
 
 
+def acpi_gpio_connections(host):
+    """Return the controller names that ACPI GpioInt/GpioIo resources point to.
+
+    None means unknown: the tables are root-only, or an _AEI method turns GPIO
+    pins into ACPI events for a controller that is not identified here.
+    """
+    directory = "/sys/firmware/acpi/tables"
+    tables = [f"{directory}/{name}" for name in host.children(directory)
+              if re.fullmatch(r"DSDT|SSDT\d*", name)]
+    tables += [f"{directory}/dynamic/{name}" for name in host.children(f"{directory}/dynamic")
+               if re.fullmatch(r"SSDT\d*", name)]
+    if f"{directory}/DSDT" not in tables:
+        return None
+    names = set()
+    for table in tables:
+        try:
+            data = host.path(table).read_bytes()
+        except OSError:
+            return None
+        if b"_AEI" in data:
+            return None
+        # GPIO connection descriptor (ACPI 6.5, 6.4.3.8.1): 0x8C, length,
+        # revision 1, type 0 (interrupt) or 1 (I/O), and at byte 17 the offset
+        # of the NUL-terminated name of the controller.
+        for match in re.finditer(rb"\x8c", data):
+            start = match.start()
+            if start + 23 > len(data):
+                continue
+            length = int.from_bytes(data[start + 1:start + 3], "little")
+            end = start + 3 + length
+            if length < 20 or end > len(data) or data[start + 3] != 1 or data[start + 4] > 1:
+                continue
+            offset = int.from_bytes(data[start + 17:start + 19], "little")
+            if not 23 <= offset < 3 + length:
+                continue
+            source = data[start + offset:end].split(b"\0", 1)[0]
+            if re.fullmatch(rb"[\\^]*[A-Z_][A-Z0-9_]{0,3}(?:\.[A-Z_][A-Z0-9_]{0,3})*", source):
+                names.add(_acpi_name_segment(source.decode()))
+    return names
+
+
+def _acpi_name_segment(path):
+    """Last segment of an ACPI path without its padding: \\_SB_.GPO0_ -> GPO0."""
+    return path.rsplit(".", 1)[-1].lstrip("\\^").rstrip("_")
+
+
 def _acpi_physical_node_bound(host, path):
     for child in host.children(path):
         if (child == "physical_node" or child.startswith("physical_node")) and host.link_name(f"{path}/{child}/driver"):
@@ -910,6 +956,26 @@ def discover(host, kernel_srcdir=None):
             add("notice", "dmi-gated",
                 f"{path}: {modalias} -> {module} probes only the boards in {table}")
         return bool(table)
+
+    gpio_connections = []
+
+    def gpio_unconnected(path, module, modalias):
+        """Report an unbound ACPI GPIO/pin controller that no firmware device uses.
+
+        Its pins serve the devices whose resources name it; with none of them
+        and no _AEI events, the driver would only register an unused chip.
+        """
+        if not modalias.startswith("acpi:") or not module.startswith(("gpio_", "pinctrl_")):
+            return False
+        if not gpio_connections:
+            gpio_connections.append(acpi_gpio_connections(host))
+        acpi_path = host.read(path + "/path") or host.read(path + "/firmware_node/path")
+        connected = gpio_connections[0]
+        if connected is None or not acpi_path or _acpi_name_segment(acpi_path) in connected:
+            return False
+        add("notice", "gpio-unconnected",
+            f"{path}: {acpi_path} -> {module}: no ACPI GpioInt/GpioIo resource or _AEI uses it")
+        return True
 
     for namespace in ("bus", "class", "subsystem"):
         for subsystem in host.children(f"/sys/{namespace}"):
@@ -1165,7 +1231,8 @@ def discover(host, kernel_srcdir=None):
                 if source_resolver:
                     src_matches = source_resolver.match_modalias(modalias)
                     if len(src_matches) == 1:
-                        if dmi_gated(path, src_matches[0], modalias):
+                        if dmi_gated(path, src_matches[0], modalias) \
+                                or gpio_unconnected(path, src_matches[0], modalias):
                             continue
                         emit_module(src_matches[0], f"{path} (kernel source match for {modalias})")
                         if modalias.startswith("acpi:"):
@@ -1194,7 +1261,8 @@ def discover(host, kernel_srcdir=None):
                     seen_unresolved.add(modalias)
                     add("notice", "unresolved-alias", f"{path}: {modalias}")
         if module:
-            if not driver and dmi_gated(path, module, modalias):
+            if not driver and (dmi_gated(path, module, modalias)
+                               or gpio_unconnected(path, module, modalias)):
                 continue
             emit_module(module, f"{path} ({'bound driver' if driver else 'modalias'})")
 
