@@ -706,6 +706,19 @@ class KernelIntegrationTests(unittest.TestCase):
                 self.assert_success(self.run_script(*args, "--zswap=off"))
                 self.assert_values(SWAP="y", ZSWAP="n", ZSWAP_DEFAULT_ON="n")
 
+    def test_real_zswap_off_keeps_profile_compressor_modular(self):
+        # An intermediate olddefconfig used to run while the profile still had
+        # zswap on, so its default compressor's select left the crypto built in.
+        # --all-optimizations adds the compression preset (LZO) to the server profile.
+        for args, crypto in ((("--optimization-profile=server",), "CRYPTO_ZSTD"),
+                             (("--optimization-profile=desktop",), "CRYPTO_LZ4"),
+                             (("--all-optimizations",), "CRYPTO_LZO")):
+            with self.subTest(args=args):
+                self.config.write_bytes(self.original)
+                self.prepare_baseline(SWAP="y", ZSWAP="n", **{crypto: "m"})
+                self.assert_success(self.run_script("--strict", *args, "--zswap=off"))
+                self.assert_values(ZSWAP="n", ZSWAP_SHRINKER_DEFAULT_ON="n", **{crypto: "m"})
+
     def test_real_zswap_profile_respects_protected_swap_disabled(self):
         self.prepare_baseline(SWAP="n")
         before = self.config.read_bytes()

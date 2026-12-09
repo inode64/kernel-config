@@ -3185,7 +3185,10 @@ disable_if_present() {
 }
 
 optimize_compression() {
-    enable_if_present SWAP ZSWAP ZSWAP_DEFAULT_ON
+    enable_if_present SWAP
+    # See configure_optimization_profile: zswap must stay off throughout.
+    [[ "$ZSWAP" != off ]] || return 0
+    enable_if_present ZSWAP ZSWAP_DEFAULT_ON
     select_if_present ZSWAP_COMPRESSOR_DEFAULT_LZO \
         ZSWAP_COMPRESSOR_DEFAULT_DEFLATE ZSWAP_COMPRESSOR_DEFAULT_842 \
         ZSWAP_COMPRESSOR_DEFAULT_LZ4 ZSWAP_COMPRESSOR_DEFAULT_LZ4HC \
@@ -4301,14 +4304,14 @@ configure_throughput_memory_defaults() {
     # ZSWAP_SHRINKER_DEFAULT_ON are no-ops on older trees.
     enable_if_present \
         PERSISTENT_HUGE_ZERO_FOLIO \
-        RSEQ_SLICE_EXTENSION \
-        ZSWAP_SHRINKER_DEFAULT_ON
+        RSEQ_SLICE_EXTENSION
+    [[ "$ZSWAP" == off ]] || enable_if_present ZSWAP_SHRINKER_DEFAULT_ON
 
     # Zswap (its allocator choice on 6.12) selects the required allocator level.
     # Pinning a baseline ZSMALLOC=m would conflict when built-in zswap selects y.
 
     # zswap compressor: zstd favours ratio (server), lz4 favours latency (desktop)
-    case "$profile" in
+    [[ "$ZSWAP" == off ]] || case "$profile" in
         server) preferred_compressors=(ZSWAP_COMPRESSOR_DEFAULT_ZSTD ZSWAP_COMPRESSOR_DEFAULT_LZ4) ;;
         desktop) preferred_compressors=(ZSWAP_COMPRESSOR_DEFAULT_LZ4 ZSWAP_COMPRESSOR_DEFAULT_ZSTD) ;;
     esac
@@ -5018,6 +5021,15 @@ configure_optimization_profile() {
         wants_observability=false
     fi
 
+    # With --zswap=off the profiles must not turn zswap on even for a moment:
+    # an intermediate olddefconfig would apply its default compressor's select,
+    # and that crypto would stay built in after zswap is off again.
+    local -a zswap_parent=(ZSWAP) zswap_syms=(ZSWAP ZSWAP_DEFAULT_ON)
+    if [[ "$ZSWAP" == off ]]; then
+        zswap_parent=()
+        zswap_syms=()
+    fi
+
     # CGROUPS is the parent of the CPU/IO controllers requested by the profiles;
     # configs built without cgroups otherwise lose those requests in olddefconfig.
     enable_if_present \
@@ -5085,7 +5097,7 @@ configure_optimization_profile() {
                 CGROUP_SCHED
                 SWAP
                 TRANSPARENT_HUGEPAGE
-                ZSWAP
+                "${zswap_parent[@]}"
             )
             local -a server_available=(
                 MQ_IOSCHED_DEADLINE
@@ -5122,8 +5134,7 @@ configure_optimization_profile() {
                 KSM \
                 MEMCG \
                 TRANSPARENT_HUGEPAGE \
-                ZSWAP \
-                ZSWAP_DEFAULT_ON
+                "${zswap_syms[@]}"
 
             # Offloading every CPU's RCU callbacks adds one kthread per CPU and
             # raises call_rcu() cost (kernel/rcu/Kconfig: "Say N if you are
@@ -5226,7 +5237,7 @@ configure_optimization_profile() {
                 CGROUP_SCHED \
                 SWAP \
                 TRANSPARENT_HUGEPAGE \
-                ZSWAP
+                "${zswap_parent[@]}"
 
             enable_if_unset \
                 BFQ_GROUP_IOSCHED \
@@ -5248,8 +5259,7 @@ configure_optimization_profile() {
                 TRANSPARENT_HUGEPAGE \
                 UCLAMP_TASK \
                 WQ_POWER_EFFICIENT_DEFAULT \
-                ZSWAP \
-                ZSWAP_DEFAULT_ON
+                "${zswap_syms[@]}"
 
             if have_symbol TRANSPARENT_HUGEPAGE_MADVISE; then
                 select_if_present TRANSPARENT_HUGEPAGE_MADVISE \

@@ -286,6 +286,9 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
   Kconfig selects the allocator's required build level, allowing a modular
   `ZSMALLOC` used by zram to become built-in when zswap needs it.
   `--zswap=off` disables the compressed cache; swap support remains available.
+  The profiles and the preset then leave zswap, its shrinker and its default
+  compressor alone, so the compressor's crypto (`CRYPTO_LZ4`, `CRYPTO_ZSTD`,
+  `CRYPTO_LZO`) keeps its baseline level instead of becoming built-in.
   This builds kernel support only: [zswap needs an active backing swap device](https://docs.kernel.org/admin-guide/mm/zswap.html)
   to reduce swap I/O, and the script does not create or activate one.
 
