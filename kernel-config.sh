@@ -5140,21 +5140,10 @@ configure_optimization_profile() {
             fi
 
             # Without MEMORY_FAILURE an uncorrectable error in a user page (a VM's
-            # RAM) panics the host instead of killing its owner; the APEI variant
-            # covers errors the firmware reports through GHES. RAS_CEC soft-offlines
-            # pages with repeated corrected errors, but Kconfig ties it to DEBUG_FS.
+            # RAM) panics the host instead of killing its owner.
+            # configure_server_memory_error_handlers adds the handlers built on it.
             if [[ "${_SYMBOL_VALUE_CACHE[ARCH_SUPPORTS_MEMORY_FAILURE]:-n}" == y ]]; then
                 enable_if_present MEMORY_FAILURE
-                if [[ "${_SYMBOL_VALUE_CACHE[ACPI_APEI]:-n}" == y ]]; then
-                    enable_if_present ACPI_APEI_MEMORY_FAILURE
-                fi
-                if [[ "${_SYMBOL_VALUE_CACHE[X86_MCE]:-n}" == y ]]; then
-                    if [[ "${_SYMBOL_VALUE_CACHE[DEBUG_FS]:-n}" == y ]]; then
-                        enable_if_present RAS_CEC
-                    elif have_symbol RAS_CEC; then
-                        echo "    (RAS_CEC needs DEBUG_FS; rasdaemon can soft-offline pages with repeated corrected errors instead)"
-                    fi
-                fi
             fi
 
             # Soft-lockup and hung-task reports ("task blocked for more than 120
@@ -6067,6 +6056,27 @@ is_memory_edac_symbol() {
         EDAC_AMD64 | EDAC_IE31200 | EDAC_SBRIDGE | EDAC_SKX | EDAC_I10NM | AMD_ATL) return 0 ;;
         *) return 1 ;;
     esac
+}
+
+# The APEI variant of MEMORY_FAILURE covers errors the firmware reports through
+# GHES; RAS_CEC soft-offlines pages with repeated corrected errors, but Kconfig
+# ties it to DEBUG_FS. Application profiles and --native-arch run after the
+# server profile and may turn ACPI_APEI or DEBUG_FS on (rasdaemon does, from the
+# HEST table), so these are decided once they have run: deciding them earlier
+# left them for a second run to add.
+configure_server_memory_error_handlers() {
+    is_symbol_enabled_now MEMORY_FAILURE || return 0
+    if is_symbol_enabled_now ACPI_APEI && [[ "${_EXPLICIT_SYMBOL_VALUES[ACPI_APEI_MEMORY_FAILURE]:-}" != n ]]; then
+        enable_if_present ACPI_APEI_MEMORY_FAILURE
+    fi
+    is_symbol_enabled_now X86_MCE || return 0
+    if ! is_symbol_enabled_now DEBUG_FS; then
+        if have_symbol RAS_CEC; then
+            echo "    (RAS_CEC needs DEBUG_FS; rasdaemon can soft-offline pages with repeated corrected errors instead)"
+        fi
+    elif [[ "${_EXPLICIT_SYMBOL_VALUES[RAS_CEC]:-}" != n ]]; then
+        enable_if_present RAS_CEC
+    fi
 }
 
 configure_memory_ecc_policy() {
@@ -7614,6 +7624,9 @@ if [[ "$NATIVE_CPU_EFFECTIVE" == auto || "$NATIVE_CPU_EFFECTIVE" == on ]]; then
     configure_native_acceleration
 fi
 
+if [[ "$OPTIMIZATION_PROFILE_EFFECTIVE" == server ]]; then
+    configure_server_memory_error_handlers
+fi
 configure_memory_ecc_policy
 configure_serial_support
 

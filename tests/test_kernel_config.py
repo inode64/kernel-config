@@ -1646,6 +1646,36 @@ config HID_LED
         for symbol in recovery:
             self.assert_symbol(symbol, "n")
 
+    def test_server_profile_memory_error_handlers_follow_application_profiles(self):
+        # rasdaemon turns ACPI_APEI on (HEST) and, before 1.0, DEBUG_FS; the
+        # server profile runs earlier, so a single run must still add the
+        # handlers that depend on them, and a second run must change nothing.
+        handlers = ("ACPI_APEI_MEMORY_FAILURE", "RAS_CEC")
+        parents = ("ACPI_APEI", "ACPI_APEI_GHES", "DEBUG_FS", "DEBUG_FS_ALLOW_ALL")
+        self.add_symbols("X86", "ARCH_SUPPORTS_MEMORY_FAILURE", "MEMORY_FAILURE", "X86_MCE", "RAS",
+                         *parents, *handlers)
+
+        def run(*extra):
+            self.set_baseline_symbols(X86="y", ARCH_SUPPORTS_MEMORY_FAILURE="y", X86_MCE="y",
+                                      **dict.fromkeys(("MEMORY_FAILURE", "RAS", *parents, *handlers), "n"))
+            env = self.make_host_root(cpuinfo=self.INTEL_CPUINFO, acpi_tables=("HEST",),
+                                      memory=memory_table(correction=6, total=72))
+            env["KC_RASDAEMON_VERSION"] = "rasdaemon 0.8.4"
+            args = ("--strict", "--optimization-profile=server", "--platform-drivers=auto",
+                    "--applications=rasdaemon", *extra)
+            self.assert_success(self.run_script(*args, env=env))
+            first = self.config.read_bytes()
+            self.assert_success(self.run_script(*args, env=env))
+            self.assertEqual(self.config.read_bytes(), first)
+
+        run()
+        for symbol in (*parents, *handlers):
+            self.assert_symbol(symbol, "y")
+        run("--disable-symbols=ACPI_APEI_MEMORY_FAILURE,RAS_CEC")
+        self.assert_symbol("ACPI_APEI", "y")
+        for symbol in handlers:
+            self.assert_symbol(symbol, "n")
+
     def test_server_profile_disables_experimental_no_page_mapcount(self):
         self.add_symbols("NO_PAGE_MAPCOUNT")
         self.set_baseline_symbols(NO_PAGE_MAPCOUNT="y")
