@@ -2111,11 +2111,15 @@ config HID_LED
         non_ecc = memory_table(correction=3, total=64)
 
         def run(*extra, cpuinfo=self.AMD_CPUINFO, tables=("MCFG",), memory_dmi=non_ecc, pci=(),
-                version="rasdaemon 1.0.0"):
+                version="rasdaemon 1.0.0", table_data=None, unreadable=()):
             shutil.rmtree(self.root / "host", ignore_errors=True)
             self.set_baseline_symbols(X86="y", ARCH_SUPPORTS_MEMORY_FAILURE="y",
                                       **dict.fromkeys((*always, *optional), "n"))
             env = self.make_host_root(cpuinfo=cpuinfo, acpi_tables=tables, memory=memory_dmi, pci=pci)
+            for name, data in (table_data or {}).items():
+                (self.root / "host/sys/firmware/acpi/tables" / name).write_bytes(data)
+            for name in unreadable:
+                (self.root / "host/sys/firmware/acpi/tables" / name).chmod(0)
             if version is not None:
                 env["KC_RASDAEMON_VERSION"] = version
             result = self.run_script("--strict", "--platform-drivers=auto", "--applications=rasdaemon",
@@ -2147,6 +2151,24 @@ config HID_LED
         for symbol in debugfs:
             self.assert_symbol(symbol, "y")
         self.assert_symbol("TRACEFS_AUTOMOUNT_DEPRECATED", "n")
+
+        # acpi_extlog also needs the eMCA _DSM under \_SB: readable tables without
+        # its UUID rule it out, and the UUID in any SSDT keeps debugfs.
+        emca_dsm = b"\x08_DSM\x11\x13\x0a\x10" + bytes.fromhex("af353e6610cca44188ea5470af055295")
+        result = run(cpuinfo=self.INTEL_CPUINFO, tables=("DSDT", "SSDT1", "SSDT2"))
+        for symbol in debugfs:
+            self.assert_symbol(symbol, "n")
+        self.assertIn("rasdaemon does not request DEBUG_FS, DEBUG_FS_ALLOW_ALL: rasdaemon 1.0.0 reads "
+                      "tracefs and the ACPI tables have no eMCA _DSM for ACPI EXTLOG", result.stdout)
+        run(cpuinfo=self.INTEL_CPUINFO, tables=("DSDT", "SSDT1", "SSDT2"),
+            table_data={"SSDT2": b"SSDT" + emca_dsm})
+        for symbol in debugfs:
+            self.assert_symbol(symbol, "y")
+        if os.geteuid() != 0:
+            # The tables are root-only on a real host; an unreadable one rules nothing out.
+            run(cpuinfo=self.INTEL_CPUINFO, tables=("DSDT", "SSDT1"), unreadable=("SSDT1",))
+            for symbol in debugfs:
+                self.assert_symbol(symbol, "y")
 
         # HEST means firmware-first errors through GHES; ERST alone needs only APEI.
         run(tables=("HEST",))

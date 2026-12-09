@@ -6356,6 +6356,23 @@ configure_platform_drivers_profile() {
     fi
 }
 
+# acpi_extlog loads only when \_SB has the eMCA _DSM
+# (663e35af-cc10-41a4-88ea-5470af055295); AML stores that ToUUID as these
+# 16 bytes. True when DSDT and every SSDT are readable and none contains them;
+# the tables are root-only, so an unprivileged run rules nothing out.
+acpi_tables_lack_emca_dsm() {
+    local tables="$1" table emca status=0
+    local -a files=()
+    [[ -r "$tables/DSDT" ]] || return 1
+    printf -v emca '\xaf\x35\x3e\x66\x10\xcc\xa4\x41\x88\xea\x54\x70\xaf\x05\x52\x95'
+    for table in "$tables"/DSDT "$tables"/SSDT* "$tables"/dynamic/SSDT*; do
+        [[ -e "$table" ]] && files+=("$table")
+    done
+    # grep exits 1 only when it read every file and found no match.
+    LC_ALL=C grep -qF -- "$emca" "${files[@]}" 2>/dev/null || status=$?
+    ((status == 1))
+}
+
 # rasdaemon symbols whose only consumers depend on the hardware or on the
 # rasdaemon release. Host evidence (PLATFORM_DRIVERS=auto) leaves one out only
 # when it rules out every consumer; missing or unreadable evidence keeps it.
@@ -6364,6 +6381,7 @@ collect_rasdaemon_requests() {
     local tables="${HOST_ROOT}/sys/firmware/acpi/tables" version="${KC_RASDAEMON_VERSION:-}"
     local vendor=unknown path class
     local legacy=1 extlog=1 apei=1 ghes=1 ecc=1 memory_errors=1
+    local extlog_reason="ACPI EXTLOG needs an Intel CPU"
     local -a skipped=()
 
     if [[ "$PLATFORM_DRIVERS_EFFECTIVE" == auto ]]; then
@@ -6382,6 +6400,10 @@ collect_rasdaemon_requests() {
             [[ "$vendor" != amd ]] || extlog=0
         else
             extlog=0
+        fi
+        if ((extlog)) && acpi_tables_lack_emca_dsm "$tables"; then
+            extlog=0
+            extlog_reason="the ACPI tables have no eMCA _DSM for ACPI EXTLOG"
         fi
         if [[ -d "$tables" ]]; then
             [[ -e "$tables/HEST" ]] || ghes=0
@@ -6422,7 +6444,7 @@ collect_rasdaemon_requests() {
         append_unique_item DEBUG_FS "$target"
         append_unique_item DEBUG_FS_ALLOW_ALL "$target"
     else
-        skipped+=("DEBUG_FS, DEBUG_FS_ALLOW_ALL: rasdaemon $version reads tracefs and ACPI EXTLOG needs an Intel CPU")
+        skipped+=("DEBUG_FS, DEBUG_FS_ALLOW_ALL: rasdaemon $version reads tracefs and $extlog_reason")
     fi
     if ((legacy)); then
         append_unique_item TRACEFS_AUTOMOUNT_DEPRECATED "$target"
