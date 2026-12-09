@@ -39,6 +39,15 @@ RAID_LEVEL_KCONFIG = {"raid0": "MD_RAID0", "raid1": "MD_RAID1", "raid10": "MD_RA
                       "raid5": "MD_RAID456", "raid6": "MD_RAID456", "linear": "MD_LINEAR"}
 MAX_LAYER_DEPTH = 8
 
+# grub-mkconfig writes one of these for every kernel; the initrd line of the
+# running kernel's entry tells which files GRUB loads.
+GRUB_CONFIGS = ("boot/grub/grub.cfg", "boot/grub2/grub.cfg")
+GRUB_LINUX = ("linux", "linux16", "linuxefi")
+GRUB_INITRD = ("initrd", "initrd16", "initrdefi")
+# The early loader looks for these paths in the initrd (arch/x86/kernel/cpu/microcode).
+MICROCODE_FILES = {"kernel/x86/microcode/GenuineIntel.bin": "intel-ucode/",
+                   "kernel/x86/microcode/AuthenticAMD.bin": "amd-ucode/"}
+
 
 class Unknown(ValueError):
     """Insufficient evidence, distinct from a known incompatible image."""
@@ -86,8 +95,11 @@ def normalize_format(value):
     return {"lzop": "lzo", "gz": "gzip", "bz2": "bzip2", "zst": "zstd"}.get(value, value)
 
 
-def scan_cpio(data, offset):
-    """Skip a newc/crc archive using lengths, never search for magic in contents."""
+def scan_cpio(data, offset, names=None):
+    """Skip a newc/crc archive using lengths, never search for magic in contents.
+
+    When ``names`` is a list, the member names are appended to it.
+    """
     start = offset
     for _ in range(1_000_000):
         header = data[offset:offset + 110]
@@ -108,6 +120,8 @@ def scan_cpio(data, offset):
         if payload + size > len(data):
             raise ValueError("truncated CPIO payload")
         offset = start + ((payload + size - start + 3) & ~3)
+        if names is not None and name != b"TRAILER!!!\0":
+            names.append(name[:-1].decode(errors="replace").removeprefix("./"))
         if name == b"TRAILER!!!\0":
             if size:
                 raise ValueError("invalid CPIO trailer")
@@ -221,7 +235,7 @@ def inspect_image(path):
     if len(data) > MAX_IMAGE:
         raise Unknown("image exceeds 128 MiB inspection limit")
     offset, expanded = 0, 0
-    members = []
+    members, names = [], []
     while offset < len(data):
         if len(members) >= MAX_MEMBERS:
             raise Unknown("image member limit exceeded")
@@ -233,7 +247,7 @@ def inspect_image(path):
         member = {"offset": offset}
         if head.startswith((b"070701", b"070702")):
             member["format"] = "none"
-            offset = scan_cpio(data, offset)
+            offset = scan_cpio(data, offset, names)
         elif head.startswith(b"\x28\xb5\x2f\xfd"):
             member.update(format="zstd", validation="framing only; payload/checksum not verified")
             offset = zstd_frame_end(data, offset)
@@ -276,14 +290,101 @@ def inspect_image(path):
                 if output[pos] == 0:
                     pos = re.compile(b"\x00*").match(output, pos).end()
                 else:
-                    pos = scan_cpio(output, pos)
+                    pos = scan_cpio(output, pos, names)
             member["validation"] = "decompression and CPIO framing"
         if offset <= start:
             raise ValueError("invalid image boundary")
         members.append(member)
     if not members:
         raise ValueError("empty initramfs image")
-    return {"path": str(path), "members": members}
+    microcode = sorted(MICROCODE_FILES[name] for name in set(names) if name in MICROCODE_FILES)
+    return {"path": str(path), "members": members, "microcode": microcode}
+
+
+def cpu_microcode_name(root):
+    """The firmware file the early loader looks up for the boot CPU, if known."""
+    try:
+        text = (Path(root) / "proc/cpuinfo").read_text(errors="replace")
+    except OSError:
+        return None
+    fields = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition(":")
+        if not sep:
+            if fields:
+                break
+            continue
+        fields.setdefault(key.strip(), value.strip())
+    try:
+        family, model, stepping = (int(fields[key]) for key in ("cpu family", "model", "stepping"))
+    except (KeyError, ValueError):
+        return None
+    vendor = fields.get("vendor_id")
+    if vendor == "GenuineIntel":
+        return f"intel-ucode/{family:02x}-{model:02x}-{stepping:02x}"
+    if vendor == "AuthenticAMD":
+        return "amd-ucode/microcode_amd.bin" if family < 0x15 else f"amd-ucode/microcode_amd_fam{family:02x}h.bin"
+    return None
+
+
+def _grub_path(word):
+    """Drop a GRUB device prefix such as (hd0,msdos1)."""
+    return re.sub(r"^\([^)]*\)", "", word)
+
+
+def bootloader_images(root):
+    """Initrd files GRUB loads with the running kernel, except that kernel's own.
+
+    grub-mkconfig puts the early images it finds next to the kernels
+    (intel-uc.img, amd-uc.img, early_ucode.cpio...) on the initrd line of every
+    entry, so the next kernel receives them too. An image named after the running
+    release is that kernel's initramfs, which the generator checks cover.
+    Returns (paths on the host, notes).
+    """
+    root = Path(root)
+    try:
+        words = (root / "proc/cmdline").read_text().split()
+        release = (root / "proc/sys/kernel/osrelease").read_text().strip()
+    except OSError:
+        return [], []
+    kernel = next((_grub_path(w.split("=", 1)[1]) for w in words if w.startswith("BOOT_IMAGE=")), "")
+    if not kernel:
+        return [], []
+    for name in GRUB_CONFIGS:
+        try:
+            lines = (root / name).read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        files = None
+        for line in lines:
+            parts = line.split()
+            if not parts:
+                continue
+            if parts[0] in GRUB_LINUX:
+                if files is not None:
+                    break
+                if len(parts) > 1 and _grub_path(parts[1]) == kernel:
+                    files = []
+            elif files is not None and parts[0] in GRUB_INITRD:
+                files.extend(_grub_path(part) for part in parts[1:])
+            elif files is not None and parts[0] == "}":
+                break
+        if files is None:
+            continue
+        paths, notes = [], []
+        for file in files:
+            if release and release in Path(file).name:
+                notes.append(f"{file} is the initramfs of {release}; the new kernel gets its own")
+                continue
+            # GRUB paths start at the root of the partition that holds /boot.
+            candidates = (root / file.lstrip("/"), root / "boot" / file.lstrip("/"))
+            host = next((path for path in candidates if path.is_file()), None)
+            if host is None:
+                notes.append(f"{file}, listed in /{name}, was not found")
+            else:
+                paths.append(host)
+        return paths, notes
+    return [], []
 
 
 def ugrd_capabilities(command):
@@ -348,7 +449,7 @@ class Inspector:
             return available[0], "only installed supported generator (inferred)"
         raise Unknown("no unambiguous generator; select --initramfs-generator explicitly")
 
-    def discover(self, generator="auto", config="", image="", compression="auto"):
+    def discover(self, generator="auto", config="", image="", compression="auto", boot_images=False):
         result = {"generator": generator, "source": "", "version": "unknown", "compression": None,
                   "required_formats": [], "dynamic_formats": [], "needs_initrd": bool(image),
                   "issues": [], "notes": [], "images": [], "root": None}
@@ -373,15 +474,25 @@ class Inspector:
             result["issues"].append({"status": "unknown", "message": str(exc)})
         if result["compression"] in FORMATS:
             result["required_formats"].append(result["compression"])
-        if image:
+        images = [(image, "supplied image")] if image else []
+        if boot_images:
+            # The bootloader passes these to every kernel, alongside any initramfs.
+            paths, notes = bootloader_images(self.root)
+            images += [(path, "loaded by GRUB with the running kernel") for path in paths]
+            result["notes"].extend(notes)
+            if paths:
+                result["needs_initrd"] = True
+                result["cpu_microcode"] = cpu_microcode_name(self.root)
+        for path, origin in images:
             try:
-                inspected = inspect_image(image)
+                inspected = inspect_image(path)
+                inspected["origin"] = origin
                 result["images"].append(inspected)
                 result["required_formats"].extend(m["format"] for m in inspected["members"] if m["format"] != "none")
             except Unknown as exc:
-                result["issues"].append({"status": "unknown", "message": str(exc)})
+                result["issues"].append({"status": "unknown", "message": f"{path}: {exc}"})
             except (OSError, ValueError) as exc:
-                result["issues"].append({"status": "incompatible", "message": str(exc)})
+                result["issues"].append({"status": "incompatible", "message": f"{path}: {exc}"})
         result["required_formats"] = sorted(set(result["required_formats"]))
         return result
 
@@ -656,6 +767,15 @@ def evaluate(evidence, values):
     for fmt in evidence["required_formats"]:
         if values.get("RD_" + fmt.upper()) != "y":
             issues.append({"status": "incompatible", "message": f"CONFIG_RD_{fmt.upper()} must be built in (=y)"})
+    # Built-in microcode wins: the early loader reads the initrd only when
+    # EXTRA_FIRMWARE has no blob for the CPU (get_microcode_blob, find_blobs_in_containers).
+    blob = evidence.get("cpu_microcode")
+    if blob and blob in values.get("EXTRA_FIRMWARE", "").strip('"').split():
+        for image in evidence["images"]:
+            if any(blob.startswith(prefix) for prefix in image.get("microcode", ())):
+                issues.append({"status": "warning", "message": (
+                    f"CONFIG_EXTRA_FIRMWARE builds in {blob}: the kernel uses it and ignores the microcode in "
+                    f"{image['path']}, so a microcode update needs a kernel rebuild")})
     candidates = [fmt for fmt in evidence["dynamic_formats"] if values.get("RD_" + fmt.upper()) == "y"]
     if evidence["dynamic_formats"] and not candidates:
         issues.append({"status": "incompatible", "message": "genkernel best/fastest has no compressor with a built-in decoder; choose a format explicitly"})
@@ -692,7 +812,8 @@ def render(result, values):
         if root["other_md"]:
             print(f"    Other md arrays: {', '.join(root['other_md'])} (mdadm.conf: {root['mdadm_conf']})")
     for image in result["images"]:
-        print(f"  Image: {image['path']}")
+        extra = f"; early microcode: {', '.join(p.rstrip('/') for p in image['microcode'])}" if image.get("microcode") else ""
+        print(f"  Image: {image['path']} ({image.get('origin', 'supplied image')}{extra})")
         for member in image["members"]:
             print(f"    offset={member['offset']} format={member['format']} {member.get('check', '')} {member.get('validation', '')}")
     if result["eligible_formats"]:
@@ -710,17 +831,25 @@ def render(result, values):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("discover", "validate", "requirements"))
+    parser.add_argument("phase", choices=("discover", "validate", "requirements", "bootloader"))
     parser.add_argument("--generator", default="auto", choices=("auto", "none", "genkernel", "ugrd"))
     parser.add_argument("--producer-config", default="")
     parser.add_argument("--image", default="")
     parser.add_argument("--compression", default="auto", choices=("auto", "none", "best", "fastest", *FORMATS))
     parser.add_argument("--kernel-config")
-    parser.add_argument("--host-root", default="/", help="root of the host whose /etc, /proc and /sys are inspected (discover phase)")
+    parser.add_argument("--host-root", default="/",
+                        help="root of the host whose /etc, /boot, /proc and /sys are inspected (discover and bootloader phases)")
+    parser.add_argument("--bootloader-images", action="store_true",
+                        help="also inspect the initrd files GRUB loads with the running kernel (discover phase)")
     args = parser.parse_args()
+    if args.phase == "bootloader":
+        for path in bootloader_images(Path(args.host_root))[0]:
+            print(path)
+        return 0
     if args.phase == "discover":
         inspector = Inspector(Path(args.host_root))
-        print(json.dumps(inspector.discover(args.generator, args.producer_config, args.image, args.compression)))
+        print(json.dumps(inspector.discover(args.generator, args.producer_config, args.image, args.compression,
+                                            args.bootloader_images)))
         return 0
     evidence = json.load(sys.stdin)
     if args.phase == "requirements":

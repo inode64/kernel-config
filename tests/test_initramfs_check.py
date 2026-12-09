@@ -296,6 +296,80 @@ class CompressionTests(InspectorCase):
         self.assertEqual(self.evaluate(evidence)["status"], "incompatible")
 
 
+class BootloaderImageTests(InspectorCase):
+    INTEL = "vendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 94\nstepping\t: 3\n\nvendor_id\t: GenuineIntel\n"
+
+    def boot_host(self, boot_image="/boot/kernel-6.6.74-gentoo", prefix="/boot", cpuinfo=INTEL):
+        """GRUB entries as grub-mkconfig writes them; the running kernel is the second."""
+        self.write("proc/cmdline", f"BOOT_IMAGE={boot_image} root=/dev/md0 ro\n")
+        self.write("proc/sys/kernel/osrelease", "6.6.74-gentoo\n")
+        self.write("proc/cpuinfo", cpuinfo)
+        self.write("boot/grub/grub.cfg", f"""menuentry 'Gentoo GNU/Linux' {{
+\tlinux\t{prefix}/kernel-7.3.8-gentoo root=/dev/md0 ro
+\tinitrd\t{prefix}/new-only.img
+}}
+submenu 'Advanced' {{
+\tmenuentry 'Gentoo GNU/Linux, with Linux 6.6.74-gentoo' {{
+\t\tlinux\t(hd0,msdos1){prefix}/kernel-6.6.74-gentoo root=/dev/md0 ro
+\t\tinitrd\t{prefix}/intel-uc.img {prefix}/amd-uc.img {prefix}/initramfs-6.6.74-gentoo.img
+\t}}
+}}
+""")
+        (self.root / "boot").mkdir(exist_ok=True)
+        (self.root / "boot/intel-uc.img").write_bytes(
+            cpio_entry("kernel/x86/microcode/GenuineIntel.bin", b"ucode") + cpio_entry("TRAILER!!!"))
+        (self.root / "boot/amd-uc.img").write_bytes(
+            gzip.compress(cpio_entry("kernel/x86/microcode/AuthenticAMD.bin", b"ucode") + cpio_entry("TRAILER!!!")))
+        (self.root / "boot/initramfs-6.6.74-gentoo.img").write_bytes(lzma.compress(cpio(), check=lzma.CHECK_CRC32))
+
+    def test_images_grub_loads_with_every_kernel_are_inspected(self):
+        self.boot_host()
+        evidence = self.inspector.discover("none", boot_images=True)
+        self.assertTrue(evidence["needs_initrd"])
+        self.assertEqual([Path(i["path"]).name for i in evidence["images"]], ["intel-uc.img", "amd-uc.img"])
+        self.assertEqual([i["microcode"] for i in evidence["images"]], [["intel-ucode/"], ["amd-ucode/"]])
+        # The running kernel's own initramfs (xz) is not passed to the next kernel.
+        self.assertEqual(evidence["required_formats"], ["gzip"])
+        self.assertTrue(any("initramfs of 6.6.74-gentoo" in note for note in evidence["notes"]))
+        self.assertEqual(evidence["cpu_microcode"], "intel-ucode/06-5e-03")
+        self.assertEqual(self.evaluate(evidence, RD_GZIP="y")["status"], "compatible")
+        self.assertEqual(self.evaluate(evidence, RD_GZIP="n")["status"], "incompatible")
+        self.assertEqual(self.evaluate(evidence, BLK_DEV_INITRD="n", RD_GZIP="y")["status"], "incompatible")
+        # Only an explicit request reads the bootloader.
+        self.assertEqual(self.inspector.discover("none")["images"], [])
+
+    def test_separate_boot_partition_paths(self):
+        self.boot_host(boot_image="/kernel-6.6.74-gentoo", prefix="")
+        evidence = self.inspector.discover("none", boot_images=True)
+        self.assertEqual([Path(i["path"]).name for i in evidence["images"]], ["intel-uc.img", "amd-uc.img"])
+
+    def test_no_running_entry_means_no_images(self):
+        self.boot_host(boot_image="/boot/vmlinuz-other")
+        self.assertFalse(self.inspector.discover("none", boot_images=True)["needs_initrd"])
+        (self.root / "proc/cmdline").unlink()
+        self.assertFalse(self.inspector.discover("none", boot_images=True)["needs_initrd"])
+
+    def test_builtin_microcode_for_this_cpu_shadows_the_bootloader_image(self):
+        self.boot_host()
+        evidence = self.inspector.discover("none", boot_images=True)
+        builtin = {"RD_GZIP": "y", "EXTRA_FIRMWARE": '"intel-ucode/06-5e-02 intel-ucode/06-5e-03"'}
+        result = self.evaluate(evidence, **builtin)
+        self.assertEqual(result["status"], "compatible")
+        warnings = [i["message"] for i in result["issues"] if i["status"] == "warning"]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("ignores the microcode in", warnings[0])
+        self.assertIn("intel-uc.img", warnings[0])
+        # A blob for another CPU does not shadow anything.
+        result = self.evaluate(evidence, RD_GZIP="y", EXTRA_FIRMWARE='"intel-ucode/06-5e-02"')
+        self.assertFalse([i for i in result["issues"] if i["status"] == "warning"])
+        amd = "vendor_id\t: AuthenticAMD\ncpu family\t: 25\nmodel\t\t: 97\nstepping\t: 2\n"
+        self.boot_host(cpuinfo=amd)
+        evidence = self.inspector.discover("none", boot_images=True)
+        self.assertEqual(evidence["cpu_microcode"], "amd-ucode/microcode_amd_fam19h.bin")
+        result = self.evaluate(evidence, RD_GZIP="y", EXTRA_FIRMWARE='"amd-ucode/microcode_amd_fam19h.bin"')
+        self.assertTrue(any("amd-uc.img" in i["message"] for i in result["issues"] if i["status"] == "warning"))
+
+
 class RootCoverageTests(InspectorCase):
     MD_ROOT = [("md127", "md", {"level": "raid5", "metadata": "0.90"}), ("sda2", "disk", {}), ("sdb2", "disk", {})]
 

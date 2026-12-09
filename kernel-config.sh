@@ -3778,22 +3778,24 @@ configure_hugetlb_vmemmap_default() {
 
 _INITRAMFS_EVIDENCE=""
 declare -a _INITRAMFS_REQUIRED_SYMBOLS=()
+_BASELINE_INITRD=0
 
 prepare_initramfs_check() {
     if [[ "$INITRAMFS_GENERATOR" == none && -z "$INITRAMFS_IMAGE" ]]; then
         [[ -z "$INITRAMFS_CONFIG" && "$INITRAMFS_COMPRESSION" == auto ]] \
             || die "Producer config/compression requires an initramfs generator"
-        if [[ "$INITRD_COMPRESSION" == auto ]]; then
-            die "INITRD_COMPRESSION=auto requires a generator or an initramfs image"
-        fi
-        return
+        # Without a producer or an image, auto reads the initrd files that the
+        # bootloader loads with every kernel, such as early microcode.
+        [[ "$INITRD_COMPRESSION" == auto ]] || return 0
     fi
     command -v python3 >/dev/null || die "Initramfs inspection requires Python 3.11+ (or use --initramfs-generator=none)"
     python3 -B -c 'import sys; sys.exit(sys.version_info < (3, 11))' \
         || die "Initramfs inspection requires Python 3.11 or later"
     [[ -r "$SCRIPT_DIR/lib/initramfs_check.py" ]] || die "Missing helper: $SCRIPT_DIR/lib/initramfs_check.py"
+    local -a boot_images=()
+    [[ "$INITRD_COMPRESSION" == auto ]] && boot_images=(--bootloader-images)
     _INITRAMFS_EVIDENCE="$(python3 -B "$SCRIPT_DIR/lib/initramfs_check.py" discover \
-        --host-root "${HOST_ROOT:-/}" \
+        --host-root "${HOST_ROOT:-/}" "${boot_images[@]}" \
         --generator "$INITRAMFS_GENERATOR" --producer-config "$INITRAMFS_CONFIG" \
         --image "$INITRAMFS_IMAGE" --compression "$INITRAMFS_COMPRESSION")" \
         || die "Could not inspect initramfs compression; original config was not modified"
@@ -3801,6 +3803,8 @@ prepare_initramfs_check() {
         local requirements
         if requirements="$(python3 -B "$SCRIPT_DIR/lib/initramfs_check.py" requirements <<<"$_INITRAMFS_EVIDENCE")"; then
             mapfile -t _INITRAMFS_REQUIRED_SYMBOLS <<<"$requirements"
+        elif [[ "$INITRAMFS_GENERATOR" == none && -z "$INITRAMFS_IMAGE" ]]; then
+            die "INITRD_COMPRESSION=auto requires a generator, an initramfs image or initrd files that the bootloader loads"
         else
             _UNSUPPORTED_REQUESTS+=("Cannot infer initramfs decoder requirements")
         fi
@@ -3820,6 +3824,18 @@ verify_initramfs_result() {
     fi
 }
 
+# A bootloader that passes initrd files (early microcode, usually) to every kernel
+# expects initrd support; without it the kernel boots and silently ignores them.
+warn_ignored_bootloader_images() {
+    local images
+    is_symbol_enabled_now BLK_DEV_INITRD && return 0
+    native_arch_detection_allowed || return 0
+    images="$(python3 -B "$SCRIPT_DIR/lib/initramfs_check.py" bootloader --host-root "${HOST_ROOT:-/}" 2>/dev/null)" \
+        || return 0
+    [[ -n "$images" ]] || return 0
+    echo "Warning: the bootloader passes ${images//$'\n'/, } to every kernel, but CONFIG_BLK_DEV_INITRD is off: this kernel ignores them. --initrd-compression=auto adds initrd support and the decoders they need." >&2
+}
+
 configure_explicit_controls() {
     local sym selected
     if [[ "$SCHED_CACHE" != none ]]; then
@@ -3837,6 +3853,15 @@ configure_explicit_controls() {
         for sym in "${_INITRAMFS_REQUIRED_SYMBOLS[@]}"; do
             request_explicit_symbol "$sym" y
         done
+        # Turning initrd support on also turns every RD_* decoder on (Kconfig
+        # default y). A baseline without it had none, so keep only those that
+        # the detected images need; an existing set of decoders is retained.
+        if ((!_BASELINE_INITRD)); then
+            for sym in RD_GZIP RD_BZIP2 RD_LZMA RD_XZ RD_LZO RD_LZ4 RD_ZSTD; do
+                [[ " ${_INITRAMFS_REQUIRED_SYMBOLS[*]} " == *" $sym "* || -v _EXPLICIT_SYMBOL_VALUES[$sym] ]] && continue
+                disable_if_present "$sym"
+            done
+        fi
     elif [[ "$INITRD_COMPRESSION" != keep ]]; then
         request_explicit_symbol BLK_DEV_INITRD y
         if [[ "$INITRD_COMPRESSION" != none ]]; then
@@ -7000,6 +7025,7 @@ load_kconfig_metadata
 capture_protected_values
 prepare_transaction
 load_baseline_module_symbols
+is_symbol_enabled_now BLK_DEV_INITRD && _BASELINE_INITRD=1
 
 if is_enabled "$ALL_OPTIMIZATIONS"; then
     echo
@@ -7664,6 +7690,7 @@ echo "    (note: Kconfig 'select' statements may re-enable symbols that were dis
 make KCONFIG_CONFIG="$CONFIG_FILE" olddefconfig >/dev/null
 verify_config_result
 verify_initramfs_result
+warn_ignored_bootloader_images
 
 echo "Scheduler capabilities for the next build: UCLAMP_TASK=${_SYMBOL_VALUE_CACHE[UCLAMP_TASK]:-n}, UCLAMP_TASK_GROUP=${_SYMBOL_VALUE_CACHE[UCLAMP_TASK_GROUP]:-n}, SCHED_AUTOGROUP=${_SYMBOL_VALUE_CACHE[SCHED_AUTOGROUP]:-n}"
 echo "These capabilities do not establish a measured performance improvement."

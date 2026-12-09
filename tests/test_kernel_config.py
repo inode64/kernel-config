@@ -2,6 +2,7 @@
 """End-to-end regressions with isolated config/make tools; never probe real modules."""
 
 import os
+import gzip
 import lzma
 from pathlib import Path
 import re
@@ -2928,6 +2929,64 @@ config HID_LED
         self.assert_success(self.run_script(*args))
         self.assertEqual(self.config.read_bytes(), before)
 
+    def test_initrd_auto_reads_the_images_grub_loads(self):
+        # GRUB passes the early microcode images to every kernel; without a
+        # generator, auto takes the decoders from them.
+        host = self.root / "grub-host"
+        (host / "proc/sys/kernel").mkdir(parents=True)
+        (host / "boot/grub").mkdir(parents=True)
+        (host / "proc/cmdline").write_text("BOOT_IMAGE=/boot/kernel-6.6.74-gentoo root=/dev/md0 ro\n")
+        (host / "proc/sys/kernel/osrelease").write_text("6.6.74-gentoo\n")
+        (host / "boot/grub/grub.cfg").write_text(
+            "menuentry 'Gentoo' {\n\tlinux\t/boot/kernel-6.6.74-gentoo root=/dev/md0 ro\n"
+            "\tinitrd\t/boot/intel-uc.img /boot/amd-uc.img\n}\n")
+        (host / "boot/intel-uc.img").write_bytes(cpio(b"intel microcode"))
+        (host / "boot/amd-uc.img").write_bytes(cpio(b"amd microcode"))
+        env = {"KC_HOST_ROOT": str(host)}
+        args = ("--strict", "--initrd-compression=auto")
+
+        # Without auto the kernel stays as it was, and the run says what it ignores.
+        self.set_baseline_symbols(BLK_DEV_INITRD="n", RD_GZIP="y", RD_XZ="y", RD_ZSTD="y")
+        result = self.run_script("--dry-run", env=env)
+        self.assert_success(result)
+        self.assertIn("intel-uc.img", result.stderr)
+        self.assertIn("CONFIG_BLK_DEV_INITRD is off: this kernel ignores them", result.stderr)
+
+        # Initrd support was off: the decoders Kconfig would add stay off, since
+        # uncompressed early images need none.
+        self.set_baseline_symbols(BLK_DEV_INITRD="n", RD_GZIP="y", RD_XZ="y", RD_ZSTD="y")
+        result = self.run_script(*args, env=env)
+        self.assert_success(result)
+        self.assertIn("loaded by GRUB with the running kernel", result.stdout)
+        self.assert_symbol("BLK_DEV_INITRD", "y")
+        self.assertNotIn("this kernel ignores them", result.stderr)
+        for symbol in ("RD_GZIP", "RD_XZ", "RD_ZSTD"):
+            self.assert_symbol(symbol, "n")
+        # The fake scripts/config appends what it writes; olddefconfig sorts.
+        before = sorted(self.config.read_text().splitlines())
+        self.assert_success(self.run_script(*args, env=env))
+        self.assertEqual(sorted(self.config.read_text().splitlines()), before)
+
+        # A compressed image brings its decoder; an explicit request is kept.
+        (host / "boot/amd-uc.img").write_bytes(gzip.compress(cpio(b"amd microcode")))
+        self.set_baseline_symbols(BLK_DEV_INITRD="n", RD_GZIP="y", RD_XZ="y", RD_ZSTD="y")
+        self.assert_success(self.run_script(*args, "--enable-symbols=RD_ZSTD", env=env))
+        self.assert_symbol("RD_GZIP", "y")
+        self.assert_symbol("RD_XZ", "n")
+        self.assert_symbol("RD_ZSTD", "y")
+
+        # A baseline that already had initrd support keeps its decoders.
+        self.set_baseline_symbols(BLK_DEV_INITRD="y", RD_GZIP="y", RD_XZ="y", RD_ZSTD="n")
+        self.assert_success(self.run_script(*args, env=env))
+        self.assert_symbol("RD_GZIP", "y")
+        self.assert_symbol("RD_XZ", "y")
+
+        # Nothing to inspect: no generator, no image and no GRUB entry.
+        (host / "boot/grub/grub.cfg").unlink()
+        result = self.run_script(*args, env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("initrd files that the bootloader loads", result.stderr)
+
     def test_final_initramfs_validation_catches_explicit_decoder_removal(self):
         image = self.root / "initramfs"
         image.write_bytes(lzma.compress(cpio(), check=lzma.CHECK_CRC32))
@@ -2950,7 +3009,8 @@ config HID_LED
         for args in [("--uclamp=bad",), ("--autogroup=bad",), ("--initramfs-generator=bad",),
                      ("--initramfs-compression=bad",), ("--initrd-compression=auto",),
                      ("--initrd-compression=none", "--initrd-support=off")]:
-            result = self.run_script(*args)
+            # An empty host root: auto must not find the test machine's bootloader.
+            result = self.run_script(*args, env={"KC_HOST_ROOT": str(self.root / "empty-host")})
             self.assertNotEqual(result.returncode, 0)
             self.assert_untouched()
 
