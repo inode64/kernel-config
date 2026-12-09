@@ -5066,7 +5066,11 @@ configure_optimization_profile() {
                 MQ_IOSCHED_DEADLINE
                 MQ_IOSCHED_KYBER
             )
+            local tcp_cong_was_basic=0
             if ! have_symbol NET || is_symbol_enabled_now NET; then
+                if have_symbol TCP_CONG_ADVANCED && ! is_symbol_enabled_now TCP_CONG_ADVANCED; then
+                    tcp_cong_was_basic=1
+                fi
                 server_parents+=(NET_SCHED TCP_CONG_ADVANCED)
                 server_available+=(
                     NET_SCH_FQ
@@ -5106,6 +5110,12 @@ configure_optimization_profile() {
             disable_if_present RCU_NOCB_CPU_DEFAULT_ALL
 
             enable_if_unset "${server_available[@]}"
+            # Without TCP_CONG_ADVANCED the kernel builds CUBIC and Reno only.
+            # Turning it on to offer BBR also brings BIC, Westwood+ and H-TCP,
+            # whose Kconfig default is m; nothing asked for them.
+            if ((tcp_cong_was_basic)); then
+                disable_if_present TCP_CONG_BIC TCP_CONG_WESTWOOD TCP_CONG_HTCP
+            fi
 
             # 6.12-6.18 LTS (removed when slab sheaves replaced per-CPU partial
             # slabs): keep per-CPU partial caches enabled for SMP throughput.

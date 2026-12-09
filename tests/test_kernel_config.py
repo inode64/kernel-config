@@ -1681,6 +1681,31 @@ config HID_LED
         for sym in ("NET_SCHED", "NET_SCH_FQ", "NET_SCH_FQ_CODEL", "TCP_CONG_ADVANCED", "TCP_CONG_BBR"):
             self.assert_symbol(sym, "n")
 
+    def test_server_profile_does_not_add_default_tcp_algorithms(self):
+        # Kconfig defaults BIC, Westwood+ and H-TCP to m once TCP_CONG_ADVANCED
+        # is on; the profile turns it on for BBR only.
+        extra = ("TCP_CONG_BIC", "TCP_CONG_WESTWOOD", "TCP_CONG_HTCP")
+        self.add_symbols("MODULES", "NET", "INET", "NET_SCHED", "TCP_CONG_ADVANCED", "TCP_CONG_BBR")
+        self.add_symbols(*extra, kind="tristate")
+        self.set_baseline_symbols(MODULES="y", NET="y", INET="y", TCP_CONG_ADVANCED="n",
+                                  TCP_CONG_BBR="n", **dict.fromkeys(extra, "m"))
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
+        self.assert_symbol("TCP_CONG_ADVANCED", "y")
+        self.assert_symbol("TCP_CONG_BBR", "y")
+        for sym in extra:
+            self.assert_symbol(sym, "n")
+        # An explicit request still wins.
+        self.set_baseline_symbols(TCP_CONG_ADVANCED="n", **dict.fromkeys(extra, "m"))
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server",
+                                            "--module-symbols=TCP_CONG_HTCP"))
+        self.assert_symbol("TCP_CONG_HTCP", "m")
+        self.assert_symbol("TCP_CONG_BIC", "n")
+        # A baseline that already offered them keeps its choice.
+        self.set_baseline_symbols(TCP_CONG_ADVANCED="y", **dict.fromkeys(extra, "m"))
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
+        for sym in extra:
+            self.assert_symbol(sym, "m")
+
     def test_all_optimization_profiles_disable_sched_alt(self):
         self.add_symbols("SCHED_ALT")
         for profile in ("server", "desktop", "realtime"):
