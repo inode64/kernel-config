@@ -916,6 +916,45 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(bare_unsupported, [])
         self.assertTrue(any("MSFT0201" in ev for ev in bare_unresolved))
 
+    def test_ids_named_outside_the_scanned_tables_are_not_unsupported(self):
+        srcdir = self.root / "linux"
+        # Ids reached through header macros, enums or drivers outside the
+        # scanned directories: i915's INTEL_*_IDS, mei's MEI_DEV_ID_*,
+        # intel_pch_thermal's enum, coretemp's DRVNAME and acpi_video's HID.
+        for rel, text in (
+            ("include/drm/intel/pciids.h", "#define INTEL_SKL_GT2_IDS(MACRO__, ...) MACRO__(0x191D, ## __VA_ARGS__)\n"),
+            ("drivers/misc/mei/hw-me-regs.h", "#define MEI_DEV_ID_SPT_H 0xA13A\n"),
+            ("drivers/thermal/intel/intel_pch_thermal.c",
+             ("enum { PCH_THERMAL_DID_SKL = 0xA131 };\nstatic const struct pci_device_id ids[] = {\n"
+              "    { PCI_VDEVICE(INTEL, PCH_THERMAL_DID_SKL) }, {} };\n")),
+            ("drivers/hwmon/coretemp.c", '#define DRVNAME "coretemp"\n'),
+            ("drivers/acpi/acpi_video.c", '#define ACPI_VIDEO_HID "LNXVIDEO"\n'),
+        ):
+            (srcdir / rel).parent.mkdir(parents=True, exist_ok=True)
+            (srcdir / rel).write_text(text)
+        self.write("sys/bus/pci/devices/0000:00:02.0/modalias",
+                   "pci:v00008086d0000191Dsv000015D9sd00000884bc03sc80i00\n")
+        self.write("sys/bus/pci/devices/0000:00:16.0/modalias",
+                   "pci:v00008086d0000A13Asv000015D9sd00000884bc07sc80i00\n")
+        self.write("sys/bus/pci/devices/0000:00:14.2/modalias",
+                   "pci:v00008086d0000A131sv000015D9sd00000884bc11sc80i00\n")
+        self.write("sys/bus/platform/devices/coretemp.0/modalias", "platform:coretemp\n")
+        self.write("sys/bus/acpi/devices/LNXVIDEO:00/modalias", "acpi:LNXVIDEO:\n")
+        # Ids that no source names stay unsupported.
+        self.write("sys/bus/pci/devices/0000:00:1f.2/modalias",
+                   "pci:v00008086d0000A121sv000015D9sd00000884bc05sc80i00\n")
+        self.write("sys/bus/acpi/devices/PNP0C04:00/modalias", "acpi:PNP0C04:\n")
+        self.write("sys/bus/platform/devices/no-widget/modalias", "platform:no-widget\n")
+
+        raw = discover(Host(self.root), kernel_srcdir=srcdir)
+        unsupported = [ev for kind, value, ev in raw if (kind, value) == ("notice", "unsupported")]
+        unresolved = [ev for kind, value, ev in raw if (kind, value) == ("notice", "unresolved-alias")]
+        for ident in ("191D", "A13A", "A131", "platform:coretemp", "LNXVIDEO"):
+            self.assertFalse(any(ident in ev for ev in unsupported), ident)
+            self.assertTrue(any(ident in ev and "appears in the target sources" in ev for ev in unresolved), ident)
+        for ident in ("A121", "PNP0C04", "platform:no-widget"):
+            self.assertTrue(any(ident in ev for ev in unsupported), ident)
+
 
 if __name__ == "__main__":
     unittest.main()

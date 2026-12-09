@@ -442,7 +442,11 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
   are outside it, so disks behind AHCI, USB storage or virtio do not request
   it. A device whose ACPI,
   I2C, WMI, platform, PCI or USB id was searched in the target tree and has no
-  driver is reported as unsupported. A WMI driver whose probe returns
+  driver is reported as unsupported only when the id also appears nowhere in its
+  `arch/`, `drivers/`, `include/`, `net/` and `sound/` sources. Device tables
+  often name ids through header macros, enums or `PCI_VDEVICE()`, or live
+  outside the scanned directories (i915, mei, coretemp, iTCO_wdt); such devices
+  are left for manual review instead. A WMI driver whose probe returns
   `-ENODEV` unless `dmi_check_system()` matches its table (`asus_wmi_sensors`
   binds the GUID of every ASUS board but supports only the boards it lists) is
   reported as `dmi-gated` when no entry of that table fits the host's

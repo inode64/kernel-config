@@ -4,6 +4,7 @@
 import argparse
 import os
 import re
+import subprocess
 from collections import defaultdict, deque
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -581,6 +582,60 @@ class SourceResolver:
                 classified[modalias] = ("unsupported", [])
         return classified
 
+    def mentioned_ids(self, modaliases):
+        """Return the modaliases whose id occurs anywhere in the target sources.
+
+        Device tables often name their ids through header macros, enums or
+        PCI_VDEVICE(VENDOR, id), or sit outside the directories scanned above,
+        so a missing table entry does not prove the kernel lacks a driver.
+        Firmware and platform ids are searched as quoted strings and PCI or USB
+        ids as their 16-bit device or product number. When the search cannot
+        run, every id counts as mentioned.
+        """
+        exact, folded = defaultdict(set), defaultdict(set)
+        numbers = defaultdict(set)
+        for modalias in modaliases:
+            kind, _, rest = modalias.partition(":")
+            if kind == "acpi":
+                for part in rest.split(":"):
+                    if part and part not in STRUCTURAL_ACPI_IDS and re.fullmatch(r"[A-Za-z0-9_]{4,16}", part):
+                        exact[f'"{part}"'].add(modalias)
+            elif kind in {"i2c", "platform"}:
+                exact[f'"{rest}"'].add(modalias)
+            elif kind == "wmi":
+                folded[f'"{rest.lower()}"'].add(modalias)
+            else:
+                match = (re.fullmatch(r"pci:v[0-9A-Fa-f]{8}d([0-9A-Fa-f]{8}).*", modalias)
+                         or re.fullmatch(r"usb:v[0-9A-Fa-f]{4}p([0-9A-Fa-f]{4}).*", modalias))
+                if match:
+                    numbers[f"0x{int(match.group(1), 16):04x}"].add(modalias)
+        searches = []
+        if exact:
+            searches.append((["-F", *(arg for needle in exact for arg in ("-e", needle))], exact))
+        if folded:
+            searches.append((["-i", "-F", *(arg for needle in folded for arg in ("-e", needle))], folded))
+        if numbers:
+            alternatives = "|".join(number[2:] for number in numbers)
+            searches.append((["-i", "-E", "-e", rf"\b0x({alternatives})\b"], numbers))
+        dirs = [name for name in ("arch", "drivers", "include", "net", "sound") if (self.root / name).is_dir()]
+        found = set()
+        if not dirs:
+            return found
+        for args, needles in searches:
+            try:
+                result = subprocess.run(
+                    ["grep", "-r", "-h", "-o", "--include=*.c", "--include=*.h", *args, "--", *dirs],
+                    cwd=self.root, capture_output=True, text=True, errors="replace", check=False)
+            except OSError:
+                result = None
+            if result is None or result.returncode not in (0, 1):
+                found.update(modalias for owners in needles.values() for modalias in owners)
+                continue
+            lower = needles is not exact
+            for hit in set(result.stdout.splitlines()):
+                found.update(needles.get(hit.lower() if lower else hit, ()))
+        return found
+
     def match_dmi_hwmon(self, board_name):
         board_name = board_name.strip()
         if len(board_name) < 4 or board_name.lower() in GENERIC_DMI_BOARDS:
@@ -929,6 +984,7 @@ def discover(host, kernel_srcdir=None):
     seen_unresolved = set()
     emitted_modules = set()
     pending_bus = []
+    unsupported = []
 
     def add(kind, value, evidence):
         facts.add((kind, value, re.sub(r"[\x00-\x1f\x7f]", " ", evidence)))
@@ -1235,8 +1291,7 @@ def discover(host, kernel_srcdir=None):
                             continue
                         if modalias not in seen_unresolved:
                             seen_unresolved.add(modalias)
-                            add("notice", "unsupported",
-                                f"{path}: {modalias} (no driver in the target kernel)")
+                            unsupported.append((path, modalias))
                         continue
                 if source_resolver:
                     src_matches = source_resolver.match_modalias(modalias)
@@ -1261,8 +1316,7 @@ def discover(host, kernel_srcdir=None):
                     if not src_matches and _firmware_id_searched(modalias):
                         if modalias not in seen_unresolved:
                             seen_unresolved.add(modalias)
-                            add("notice", "unsupported",
-                                f"{path}: {modalias} (no driver in the target kernel)")
+                            unsupported.append((path, modalias))
                         continue
                     if _bus_modalias(modalias):
                         pending_bus.append((path, modalias))
@@ -1288,8 +1342,7 @@ def discover(host, kernel_srcdir=None):
                 add("notice", "ambiguous-source-match",
                     f"{path}: {modalias} -> {' '.join(modules)}")
             elif status == "unsupported":
-                add("notice", "unsupported",
-                    f"{path}: {modalias} (no driver in the target kernel)")
+                unsupported.append((path, modalias))
             else:
                 add("notice", "unresolved-alias", f"{path}: {modalias}")
 
@@ -1304,6 +1357,18 @@ def discover(host, kernel_srcdir=None):
                 if unseen:
                     add("notice", "ambiguous-source-match",
                         f"/sys/class/dmi/id/board_name={board_name} -> {' '.join(dmi_matches)}")
+
+    if unsupported:
+        # The tables above only cover some directories and literal id forms;
+        # an id that appears anywhere else (a header macro, an enum, a driver
+        # outside those directories) may still be driven.
+        mentioned = source_resolver.mentioned_ids(modalias for _, modalias in unsupported)
+        for path, modalias in unsupported:
+            if modalias in mentioned:
+                add("notice", "unresolved-alias",
+                    f"{path}: {modalias} (the id appears in the target sources)")
+            else:
+                add("notice", "unsupported", f"{path}: {modalias} (no driver in the target kernel)")
 
     _discover_mounts(host, symbols, modsymbols)
     return sorted(facts)
