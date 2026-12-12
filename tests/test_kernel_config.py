@@ -151,6 +151,32 @@ class ScriptTests(unittest.TestCase):
                 sym_kind = kind or ("tristate" if sym == "ZRAM" else "bool")
                 stream.write(f'\nconfig {sym}\n\t{sym_kind} "{sym}"\n')
 
+    def test_idxd_auto_distinguishes_negative_incomplete_and_bound_hosts(self):
+        self.add_symbols("X86", "MODULES", "DMADEVICES", "INTEL_IOATDMA")
+        self.add_symbols("INTEL_IDXD", kind="tristate")
+        self.set_baseline_symbols(X86="y", MODULES="y", DMADEVICES="y", INTEL_IOATDMA="y", INTEL_IDXD="y")
+        cpu = "processor : 0\nflags : fpu sse\n"
+        env = self.make_host_root(cpuinfo=cpu)
+        root = Path(env["KC_HOST_ROOT"])
+        args = ("--strict", "--intel-idxd=auto")
+        self.assert_success(self.run_script(*args, env=env | {"CROSS_COMPILE": "x86_64-linux-gnu-"}))
+        self.assert_symbol("INTEL_IDXD", "y")
+        for other in ("processor : 1\n", "processor : 1\nflags : fpu movdir64b\n"):
+            (root / "proc/cpuinfo").write_text(cpu + "\n" + other)
+            self.assert_success(self.run_script(*args, env=env))
+            self.assert_symbol("INTEL_IDXD", "y")
+        (root / "proc/cpuinfo").write_text(cpu)
+        self.assert_success(self.run_script(*args, "--protected-config-symbols=INTEL_IDXD", env=env))
+        self.assert_symbol("INTEL_IDXD", "y")
+        self.assert_success(self.run_script(*args, env=env))
+        self.assert_symbol("INTEL_IDXD", "n")
+        self.assert_symbol("INTEL_IOATDMA", "y")
+        (root / "sys/bus/pci/drivers/idxd/0000:01:00.0").mkdir(parents=True)
+        self.assert_success(self.run_script(*args, env=env))
+        self.assert_symbol("INTEL_IDXD", "m")
+        self.assert_success(self.run_script(*args, "--disable-symbols=INTEL_IDXD", env=env))
+        self.assert_symbol("INTEL_IDXD", "n")
+
     def test_serial_auto_is_opt_in_and_skips_cross_compilation_and_guests(self):
         host = self.root / "serial-host"
         serial_host(host)

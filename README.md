@@ -649,6 +649,12 @@ These options change kernel build configuration and defaults. They do not create
 - `DMA_ENGINE_SUPPORT=none|auto|on|off`
   Keeps or prunes `CONFIG_DMADEVICES` based on whether the running host exposes `dmaengine` devices.
 
+- `INTEL_IDXD=none|auto|on|off` / `--intel-idxd=MODE`
+  Defaults to `none`. On native x86, `auto` enables a bound PCI idxd device and
+  disables the driver when all reported CPUs lack MOVDIR64B. A capable CPU alone
+  leaves the baseline unchanged. `on` enables DMADEVICES and requests the driver,
+  `off` disables only IDXD and its dependents. IOAT DMA is independent.
+
 - `SERIAL_SUPPORT=none|auto` / `--serial-support=none|auto`
   Default `none` preserves the baseline. Explicit `auto` removes native UART
   drivers under `drivers/tty/serial` only on a native x86 ACPI host with no

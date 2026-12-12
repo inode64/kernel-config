@@ -177,6 +177,7 @@ Options:
   --initrd-support MODE
   --tpm-support MODE
   --dma-engine-support MODE
+  --intel-idxd MODE
   --serial-support MODE
   --iommu-support MODE
   --numa-support MODE
@@ -270,6 +271,7 @@ Notes:
   --iommu-support accepts: none, auto, on, off. auto keeps IOMMU support only with /sys/class/iommu entries or an ACPI DMAR/IVRS table.
   --numa-support accepts: none, auto, on, off.
   --platform-drivers accepts: none, auto (default: none). auto requests the platform drivers evidenced by /sys/bus/acpi, /sys/class/dmi, /sys/bus/pci and /proc/cpuinfo on the running host, printing the evidence for each symbol.
+  --intel-idxd accepts: none, auto, on, off. auto checks bound IDXD devices and CPU MOVDIR64B support.
   --serial-support accepts: none, auto (default: none). auto prunes unused native UARTs on x86 ACPI hosts, preserving USB serial, PS/2, consoles and uncertain inventories; requires Python 3.11+.
   --nr-cpus accepts: none, auto, or a positive integer.
   --protected-config-symbols accepts a comma-separated list such as CONFIG_FOO,CONFIG_BAR.
@@ -381,7 +383,7 @@ set_tunable() {
             echo "ALL_OPTIMIZATIONS does not accept values. Use --all-optimizations without true/false." >&2
             exit 1
             ;;
-        OPTIMIZATION_PROFILE | VALIDATION_MODE | PREEMPT_MODE | TIMER_HZ | SCHED_CACHE_MODE | MGLRU_MODE | NUMA_BALANCING_MODE | NATIVE_CPU | CPU_VENDOR_FILTER | VIDEO_SUPPORT | UEFI_SUPPORT | INITRD_SUPPORT | TPM_SUPPORT | DMA_ENGINE_SUPPORT | SERIAL_SUPPORT | IOMMU_SUPPORT | NUMA_SUPPORT | NR_CPUS | PROTECTED_CONFIG_SYMBOLS | APPLICATIONS | HOST_TYPE | PLATFORM_DRIVERS | MODULE_FORCE_LOAD | MODULE_FORCE_UNLOAD | NFS_UDP | OBSOLETE_CRYPTO | INITRAMFS_GENERATOR | INITRAMFS_CONFIG | INITRAMFS_IMAGE | INITRAMFS_COMPRESSION | UCLAMP | AUTOGROUP | DISABLE_SYMBOLS | MODULE_SYMBOLS | ENABLE_SYMBOLS | PREEMPTION | PREEMPT_DYNAMIC | TICK_MODE | THP | LRU_GEN | ZSWAP | ZSWAP_COMPRESSOR | ZRAM | ZRAM_COMPRESSOR | NUMA_BALANCING | KMALLOC_PARTITION | TCP_CONGESTION | DEFAULT_QDISC | IO_URING | SCHED_CACHE | KERNEL_COMPRESSION | INITRD_COMPRESSION | FIRMWARE_COMPRESSION)
+        OPTIMIZATION_PROFILE | VALIDATION_MODE | PREEMPT_MODE | TIMER_HZ | SCHED_CACHE_MODE | MGLRU_MODE | NUMA_BALANCING_MODE | NATIVE_CPU | CPU_VENDOR_FILTER | VIDEO_SUPPORT | UEFI_SUPPORT | INITRD_SUPPORT | TPM_SUPPORT | DMA_ENGINE_SUPPORT | INTEL_IDXD | SERIAL_SUPPORT | IOMMU_SUPPORT | NUMA_SUPPORT | NR_CPUS | PROTECTED_CONFIG_SYMBOLS | APPLICATIONS | HOST_TYPE | PLATFORM_DRIVERS | MODULE_FORCE_LOAD | MODULE_FORCE_UNLOAD | NFS_UDP | OBSOLETE_CRYPTO | INITRAMFS_GENERATOR | INITRAMFS_CONFIG | INITRAMFS_IMAGE | INITRAMFS_COMPRESSION | UCLAMP | AUTOGROUP | DISABLE_SYMBOLS | MODULE_SYMBOLS | ENABLE_SYMBOLS | PREEMPTION | PREEMPT_DYNAMIC | TICK_MODE | THP | LRU_GEN | ZSWAP | ZSWAP_COMPRESSOR | ZRAM | ZRAM_COMPRESSOR | NUMA_BALANCING | KMALLOC_PARTITION | TCP_CONGESTION | DEFAULT_QDISC | IO_URING | SCHED_CACHE | KERNEL_COMPRESSION | INITRD_COMPRESSION | FIRMWARE_COMPRESSION)
             printf -v "$name" '%s' "$value"
             ;;
         *)
@@ -486,6 +488,7 @@ init_tunable UEFI_SUPPORT none
 init_tunable INITRD_SUPPORT none
 init_tunable TPM_SUPPORT none
 init_tunable DMA_ENGINE_SUPPORT none
+init_tunable INTEL_IDXD none
 init_tunable SERIAL_SUPPORT none
 init_tunable IOMMU_SUPPORT none
 init_tunable NUMA_SUPPORT none
@@ -4371,10 +4374,11 @@ configure_native_cpu_profile() {
     fi
 }
 
+# With absent=1 require a complete inventory with no matching CPU.
 host_has_x86_cpu_flag() {
     [[ -r "${HOST_ROOT}/proc/cpuinfo" ]] || return 1
     # Missing flags or a heterogeneous CPU set cannot establish local support.
-    awk -v flag="$1" '
+    awk -v flag="$1" -v absent="${2:-0}" '
         BEGIN { RS=""; FS="\n" }
         {
             cpu=0; flags=""; flag_lines=0
@@ -4386,7 +4390,8 @@ host_has_x86_cpu_flag() {
             }
             if (cpu) {
                 seen++
-                if (flag_lines != 1 || flags !~ ("(^|[[:space:]])" flag "([[:space:]]|$)")) missing=1
+                present = (flags ~ ("(^|[[:space:]])" flag "([[:space:]]|$)"))
+                if (flag_lines != 1 || flags == "" || present == absent) missing=1
             }
         }
         END { exit !(seen && !missing) }
@@ -6127,6 +6132,35 @@ configure_memory_ecc_policy() {
     done
 }
 
+configure_intel_idxd() {
+    local mode="$INTEL_IDXD" device
+    [[ "$mode" != none && ! -v _EXPLICIT_SYMBOL_VALUES[INTEL_IDXD] ]] || return 0
+    if [[ "$mode" == auto ]]; then
+        native_arch_detection_allowed && is_x86_config || return 0
+        [[ "$HOST_TYPE_EFFECTIVE" == none || "$HOST_TYPE_EFFECTIVE" == baremetal ]] || return 0
+        for device in "$HOST_ROOT"/sys/bus/pci/drivers/idxd/????:??:??.?; do
+            if [[ -e "$device" ]]; then
+                mode=on
+                echo "    IDXD device: ${device##*/}"
+                break
+            fi
+        done
+        # A failed positive flag test also covers partial and mixed inventories.
+        if [[ "$mode" == auto ]] && host_has_x86_cpu_flag '(movdir64b|hypervisor)' 1; then
+            echo "    IDXD unavailable: CPU lacks MOVDIR64B"
+            mode=off
+        fi
+    fi
+    case "$mode" in
+        on)
+            enable_parents_if_present DMADEVICES
+            request_module_or_builtin INTEL_IDXD "Intel IDXD"
+            ;;
+        off) disable_if_present INTEL_IDXD ;;
+        auto) echo "    IDXD: no conclusive device or CPU evidence, keeping baseline" ;;
+    esac
+}
+
 configure_serial_support() {
     [[ "$SERIAL_SUPPORT" == auto ]] || return 0
     echo
@@ -6910,6 +6944,7 @@ validate_tunables() {
     NR_CPUS_EFFECTIVE="$(resolve_nr_cpus)"
     HOST_TYPE_EFFECTIVE="$(resolve_host_type)"
     PLATFORM_DRIVERS_EFFECTIVE="$(resolve_platform_drivers)"
+    validate_enum INTEL_IDXD 'none|auto|on|off'
     validate_enum SERIAL_SUPPORT 'none|auto'
     APPLICATIONS_RESOLVED="$(resolve_application_profiles)"
     OPTIMIZATION_PROFILE_EFFECTIVE="$(resolve_optimization_profile)"
@@ -7668,6 +7703,7 @@ fi
 
 configure_explicit_controls
 configure_extended_controls
+configure_intel_idxd
 configure_symbol_overrides
 configure_hugetlb_vmemmap_default
 
