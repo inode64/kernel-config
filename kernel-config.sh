@@ -6738,7 +6738,10 @@ configure_application_profiles() {
                 # together with the guest transports.
                 # VHOST/VHOST_IOTLB are hidden tristates selected by the drivers;
                 # pinning their old =m conflicts with a newly built-in consumer.
-                for sym in KVM KVM_X86 KVM_VFIO TUN VHOST_MENU VSOCKETS; do
+                # Bridged guests and explicit hugepage memory backends must work
+                # without relying on Docker or an already populated baseline.
+                # HUGETLBFS provides the facility; it reserves no hugepage pool.
+                for sym in KVM KVM_X86 KVM_VFIO TUN BRIDGE HUGETLBFS VHOST_MENU VSOCKETS; do
                     append_unique_item "$sym" enable_syms
                 done
                 # Modular IOMMUFD, TAP or VSOCKETS cap these drivers at =m.

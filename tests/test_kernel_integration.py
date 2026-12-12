@@ -279,6 +279,17 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_success(self.run_script("--strict", "--applications=qemu"))
         self.assert_values(VHOST_VSOCK="y", VHOST="y", VHOST_IOTLB="y")
 
+    def test_real_qemu_enables_bridges_and_explicit_hugepages(self):
+        self.prepare_baseline(NET="y", INET="y", MMU="y", BRIDGE="n", HUGETLBFS="n")
+        args = ("--strict", "--applications=qemu")
+        self.assert_success(self.run_script(*args))
+        self.assert_values(BRIDGE="y", HUGETLBFS="y", HUGETLB_PAGE="y")
+        repeat = self.run_script(*args, "--dry-run")
+        self.assert_success(repeat)
+        self.assertIn("No changes.", repeat.stdout)
+        self.assert_success(self.run_script(*args, "--disable-symbols=BRIDGE,HUGETLBFS"))
+        self.assert_values(BRIDGE="n", HUGETLBFS="n", HUGETLB_PAGE="n")
+
     def test_real_qemu_with_modular_optional_dependencies(self):
         self.prepare_baseline(MODULES="y", IOMMUFD="m", MACVLAN="m", MACVTAP="m",
                               TUN="y", VSOCKETS="m", VHOST_MENU="y", VFIO="n",

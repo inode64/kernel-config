@@ -819,6 +819,9 @@ These options change kernel build configuration and defaults. They do not create
   `VHOST_VSOCK` use modules when available: modular `IOMMUFD`, `TAP` or
   `VSOCKETS` dependencies prevent building those consumers into the kernel.
   Existing built-ins and explicit symbol overrides are preserved.
+  It also enables `BRIDGE` for bridged guest networking and `HUGETLBFS` for
+  explicit hugepage memory backends. This does not reserve hugepages or change
+  VM memory allocation; pool sizing and NUMA placement remain host policy.
   `firehol` also requests the targets and matches that `firehol debug` emits for
   an ordinary configuration (`physdev`, `TCPMSS`, `DSCP`, `NETMAP`, `CT`, mark,
   limit/recent/hashlimit, the FTP helper).
