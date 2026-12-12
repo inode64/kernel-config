@@ -772,6 +772,60 @@ def serial_ports(host, kernel_srcdir):
     except (OSError, ValueError) as error:
         return "unknown", f"incomplete UART inventory: {error}"
 
+def smbios_records(table):
+    handles = set()
+    offset = 0
+    while offset < len(table):
+        if len(table) - offset < 4:
+            raise ValueError("truncated SMBIOS header")
+        kind, length = table[offset:offset + 2]
+        end = table.find(b"\0\0", offset + length)
+        if length < 4 or offset + length > len(table) or end < 0:
+            raise ValueError("incomplete SMBIOS record")
+        record = table[offset:offset + length]
+        handle = int.from_bytes(record[2:4], "little")
+        if handle in handles:
+            raise ValueError("duplicate SMBIOS handle")
+        handles.add(handle)
+        if kind == 127:
+            break
+        yield record
+        offset = end + 2
+
+
+def ipmi_ssif(host):
+    """IPI0001 and a loaded ipmi_ssif module alone do not identify the transport."""
+    complete = True
+    for bus in ("i2c", "platform"):
+        try:
+            for dev in host.path(f"/sys/bus/{bus}/devices").iterdir():
+                driver = host.path(f"/sys/bus/{bus}/devices/{dev.name}/driver")
+                if driver.name == "ipmi_ssif" or dev.name.startswith("dmi-ipmi-ssif"):
+                    return "on", f"{bus} device {dev.name}"
+        except OSError:
+            complete = False
+    try:
+        try:
+            table = host.path("/sys/firmware/dmi/tables/DMI").read_bytes()
+            records = [r for r in smbios_records(table) if r[0] == 38]
+        except OSError:
+            entries = host.path("/sys/firmware/dmi/entries")
+            records = [host.path(f"/sys/firmware/dmi/entries/{d.name}/raw").read_bytes()
+                       for d in entries.iterdir() if d.name.startswith("38-")]
+        interfaces = [r[4] if len(r) >= 16 and r[0] == 38 and 16 <= r[1] <= len(r) else 0
+                      for r in records]
+        if 4 in interfaces:
+            return "on", "SMBIOS type 38 reports SSIF"
+        if complete and interfaces and all(i in (1, 2, 3) for i in interfaces):
+            devices = list(host.path("/sys/class/ipmi").iterdir())
+            if devices and all(host.path(f"/sys/class/ipmi/{d.name}/device/driver").name == "ipmi_si"
+                               for d in devices):
+                return "off", "only system interfaces in SMBIOS and active ipmi_si"
+    except (OSError, ValueError):
+        return "unknown", "incomplete IPMI inventory"
+    return "unknown", "no confirmed IPMI transport"
+
+
 def memory_ecc(host):
     """Return on/off/unknown; missing EDAC drivers never prove non-ECC RAM."""
     controllers = [name for name in host.children("/sys/devices/system/edac/mc")
@@ -793,22 +847,14 @@ def memory_ecc(host):
         table = host.path("/sys/firmware/dmi/tables/DMI").read_bytes()
     except OSError:
         return "unknown", "SMBIOS memory table unavailable; no active ECC evidence"
-    arrays, devices, handles = {}, [], set()
-    offset = 0
-    while offset < len(table):
-        if len(table) - offset < 4:
-            return "unknown", "truncated SMBIOS header"
-        kind, length = table[offset:offset + 2]
-        end = table.find(b"\0\0", offset + length)
-        if length < 4 or offset + length > len(table) or end < 0:
-            return "unknown", "incomplete SMBIOS record"
-        record = table[offset:offset + length]
+    arrays, devices = {}, []
+    try:
+        records = list(smbios_records(table))
+    except ValueError as exc:
+        return "unknown", str(exc)
+    for record in records:
+        kind, length = record[:2]
         handle = int.from_bytes(record[2:4], "little")
-        if handle in handles:
-            return "unknown", "duplicate SMBIOS handle"
-        handles.add(handle)
-        if kind == 127:
-            break
         if kind == 16:
             if length < 0x0f:
                 return "unknown", "incomplete SMBIOS memory array"
@@ -817,7 +863,6 @@ def memory_ecc(host):
             if length < 0x15:
                 return "unknown", "incomplete SMBIOS memory device"
             devices.append(record)
-        offset = end + 2
 
     states = []
     slots = defaultdict(int)
@@ -1414,6 +1459,7 @@ def discover(host, kernel_srcdir=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host-root", default="/")
+    parser.add_argument("--ipmi-ssif", action="store_true", help="report IPMI SSIF evidence only")
     parser.add_argument("--memory-ecc", action="store_true", help="report DRAM ECC evidence only")
     parser.add_argument("--serial-ports", action="store_true", help="report native UART evidence only")
     parser.add_argument("--kernel-srcdir", help="target kernel sources for UART and unbound device resolution")
@@ -1424,6 +1470,9 @@ def main():
             parser.error("--serial-ports requires --kernel-srcdir")
         print("\t".join(serial_ports(host, args.kernel_srcdir)))
         return
+    if args.ipmi_ssif:
+        print("\t".join(ipmi_ssif(host)))
+        return 0
     if args.memory_ecc:
         print("\t".join(memory_ecc(host)))
         return

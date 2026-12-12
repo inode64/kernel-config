@@ -3575,6 +3575,45 @@ config HID_LED
         self.assert_symbol("DRM_AMDGPU", "m")
         self.assert_symbol("DRM_AST", "m")
 
+    def test_ipmi_ssif_checks_all_transports_and_preserves_si(self):
+        self.add_symbols("X86", "MODULES", "I2C")
+        self.add_symbols("IPMI_HANDLER", "IPMI_SI", "IPMI_SSIF", kind="tristate")
+        self.set_baseline_symbols(X86="y", MODULES="y", I2C="y", IPMI_HANDLER="m",
+                                  IPMI_SI="m", IPMI_SSIF="m")
+        kcs = bytes((38, 18, 0, 0, 1)) + bytes(15)
+        ssif = bytes((38, 18, 1, 0, 4)) + bytes(15)
+        env = self.make_host_root(memory=kcs, acpi=("IPI0001:00",))
+        root = Path(env["KC_HOST_ROOT"]) / "sys"
+        table = root / "firmware/dmi/tables/DMI"
+        for bus in ("i2c", "platform"):
+            (root / f"bus/{bus}/devices").mkdir(parents=True)
+        args = ("--strict", "--ipmi-ssif=auto")
+        self.assert_success(self.run_script(*args, env=env))
+        self.assert_symbol("IPMI_SSIF", "m")
+        device = root / "class/ipmi/ipmi0/device"
+        device.mkdir(parents=True)
+        (device / "driver").symlink_to("/sys/bus/platform/drivers/ipmi_si")
+        for data in (kcs[:-1], kcs + ssif):
+            table.write_bytes(data)
+            self.assert_success(self.run_script(*args, env=env))
+            self.assert_symbol("IPMI_SSIF", "m")
+        table.write_bytes(kcs)
+        self.assert_success(self.run_script(*args, "--protected-config-symbols=IPMI_SSIF", env=env))
+        self.assert_symbol("IPMI_SSIF", "m")
+        self.assert_success(self.run_script(*args, env=env))
+        self.assert_symbol("IPMI_SSIF", "n")
+        self.assert_symbol("IPMI_SI", "m")
+        self.assert_symbol("IPMI_HANDLER", "m")
+        client = root / "bus/i2c/devices/0-0020"
+        client.mkdir()
+        (client / "driver").symlink_to("/sys/bus/i2c/drivers/ipmi_ssif")
+        self.assert_success(self.run_script(*args, env=env))
+        self.assert_symbol("IPMI_SSIF", "m")
+        self.assert_success(self.run_script("--strict", "--ipmi-ssif=off", env=env))
+        self.assert_symbol("IPMI_SSIF", "n")
+        self.assert_success(self.run_script("--strict", "--ipmi-ssif=on", env=env))
+        self.assert_symbol("IPMI_SSIF", "m")
+
     def test_platform_drivers_amd_fch_intel_icx_edac_and_ipmi_ssif(self):
         self.add_symbols("X86", "X86_64", "MODULES", "RAS", "EDAC", "X86_MCE", "X86_MCE_INTEL",
                          "X86_MCE_AMD", "I2C", "WATCHDOG", "HWMON")

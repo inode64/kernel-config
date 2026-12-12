@@ -655,6 +655,14 @@ These options change kernel build configuration and defaults. They do not create
   leaves the baseline unchanged. `on` enables DMADEVICES and requests the driver,
   `off` disables only IDXD and its dependents. IOAT DMA is independent.
 
+- `IPMI_SSIF=none|auto|on|off` / `--ipmi-ssif=MODE`
+  Defaults to `none`. On native hosts, `auto` uses Python 3.11+ to check sysfs and
+  SMBIOS type 38. A bound SSIF driver or firmware SSIF device enables support.
+  Only confirmed KCS, SMIC or BT firmware interfaces with active `ipmi_si` and
+  no SSIF evidence allow pruning. Missing evidence preserves the baseline.
+  `on` requests I2C, IPMI_HANDLER and IPMI_SSIF. `off` disables only IPMI_SSIF.
+  Both driver controls respect explicit symbol overrides and protection.
+
 - `SERIAL_SUPPORT=none|auto` / `--serial-support=none|auto`
   Default `none` preserves the baseline. Explicit `auto` removes native UART
   drivers under `drivers/tty/serial` only on a native x86 ACPI host with no
