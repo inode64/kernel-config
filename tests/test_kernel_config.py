@@ -2163,13 +2163,13 @@ config HID_LED
         debugfs = ("DEBUG_FS", "DEBUG_FS_ALLOW_ALL")
         memory = ("MEMORY_FAILURE", "MEMORY_HOTPLUG")
         optional = (*apei, *debugfs, "TRACEFS_AUTOMOUNT_DEPRECATED", *memory)
-        self.add_symbols("X86", "ARCH_SUPPORTS_MEMORY_FAILURE", "EDAC", *always, *optional)
+        self.add_symbols("X86", "ARCH_SUPPORTS_MEMORY_FAILURE", "EDAC", "ACPI_EXTLOG", *always, *optional)
         non_ecc = memory_table(correction=3, total=64)
 
         def run(*extra, cpuinfo=self.AMD_CPUINFO, tables=("MCFG",), memory_dmi=non_ecc, pci=(),
-                version="rasdaemon 1.0.0", table_data=None, unreadable=()):
+                version="rasdaemon 1.0.0", table_data=None, unreadable=(), extlog="y"):
             shutil.rmtree(self.root / "host", ignore_errors=True)
-            self.set_baseline_symbols(X86="y", ARCH_SUPPORTS_MEMORY_FAILURE="y",
+            self.set_baseline_symbols(X86="y", ARCH_SUPPORTS_MEMORY_FAILURE="y", ACPI_EXTLOG=extlog,
                                       **dict.fromkeys((*always, *optional), "n"))
             env = self.make_host_root(cpuinfo=cpuinfo, acpi_tables=tables, memory=memory_dmi, pci=pci)
             for name, data in (table_data or {}).items():
@@ -2220,6 +2220,18 @@ config HID_LED
             table_data={"SSDT2": b"SSDT" + emca_dsm})
         for symbol in debugfs:
             self.assert_symbol(symbol, "y")
+        # eMCA on the host is not enough: the profile never enables acpi_extlog,
+        # so debugfs follows the ACPI_EXTLOG the config keeps or the caller requests.
+        emca = {"cpuinfo": self.INTEL_CPUINFO, "tables": ("DSDT",), "table_data": {"DSDT": b"DSDT" + emca_dsm}}
+        for extlog, extra, expected in (("n", (), "n"), ("n", ("--enable-symbols=ACPI_EXTLOG",), "y"),
+                                        ("y", ("--disable-symbols=ACPI_EXTLOG",), "n")):
+            with self.subTest(extlog=extlog, extra=extra):
+                result = run(*extra, extlog=extlog, **emca)
+                for symbol in debugfs:
+                    self.assert_symbol(symbol, expected)
+                if expected == "n":
+                    self.assertIn("rasdaemon does not request DEBUG_FS, DEBUG_FS_ALLOW_ALL: rasdaemon 1.0.0 "
+                                  "reads tracefs and ACPI_EXTLOG is off in this config", result.stdout)
         if os.geteuid() != 0:
             # The tables are root-only on a real host; an unreadable one rules nothing out.
             run(cpuinfo=self.INTEL_CPUINFO, tables=("DSDT", "SSDT1"), unreadable=("SSDT1",))

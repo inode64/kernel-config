@@ -6460,6 +6460,18 @@ collect_rasdaemon_requests() {
             extlog=0
             extlog_reason="the ACPI tables have no eMCA _DSM for ACPI EXTLOG"
         fi
+        # The profile never enables ACPI_EXTLOG itself: eMCA support on the host
+        # gives debugfs no consumer unless the config keeps or requests the driver.
+        if ((extlog)); then
+            ((_SYMBOL_CACHE_LOADED)) || _load_symbol_cache
+            case "${_EXPLICIT_SYMBOL_VALUES[ACPI_EXTLOG]:-${_SYMBOL_VALUE_CACHE[ACPI_EXTLOG]:-n}}" in
+                y | m) ;;
+                *)
+                    extlog=0
+                    extlog_reason="ACPI_EXTLOG is off in this config"
+                    ;;
+            esac
+        fi
         if [[ -d "$tables" ]]; then
             [[ -e "$tables/HEST" ]] || ghes=0
             [[ -e "$tables/HEST" || -e "$tables/ERST" ]] || apei=0
