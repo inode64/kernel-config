@@ -653,8 +653,11 @@ These options change kernel build configuration and defaults. They do not create
   Default `none` preserves the baseline. Explicit `auto` removes native UART
   drivers under `drivers/tty/serial` only on a native x86 ACPI host with no
   detected ports. It checks registered TTYs (ignoring empty 8250 slots), PCI
-  communication controllers, PNP/ACPI identifiers from the target kernel,
-  serdev devices, console/debug arguments and ACPI SPCR/DBG2 tables. A firmware
+  serial, multiport serial and modem controllers (the classes 8250_pci binds),
+  other PCI communication controllers whose device id a `drivers/tty/serial`
+  driver names (Intel MEI, class 0x0780, is not a UART), PNP/ACPI identifiers
+  from the target kernel, serdev devices, console/debug arguments and ACPI
+  SPCR/DBG2 tables. A firmware
   UART counts as absent only with status 0. Missing inventory, virtual machines
   and cross compilation preserve the baseline; detected ports are also retained.
   An explicit enabled/module or protected active UART symbol keeps the stack.

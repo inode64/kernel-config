@@ -648,6 +648,29 @@ class SourceResolver:
         return sorted(modules)
 
 
+def _serial_driver_names_pci_id(kernel_srcdir, device_id):
+    """Whether a UART driver names this PCI device id, literally or by a pci_ids.h
+    macro; None when the target sources cannot answer."""
+    root = Path(kernel_srcdir)
+    serial = root / "drivers/tty/serial"
+    try:
+        ids = (root / "include/linux/pci_ids.h").read_text(errors="replace")
+        sources = [path for path in serial.rglob("*")
+                   if path.suffix in (".c", ".h") and not path.name.endswith(".mod.c")]
+    except OSError:
+        return None
+    if not sources:
+        return None
+    number = rf"0x0*{device_id:x}\b"
+    names = re.findall(rf"^#define[ \t]+(\w+)[ \t]+{number}", ids, re.MULTILINE | re.IGNORECASE)
+    alternatives = [number] + [rf"{name}\b" for name in names]
+    pattern = re.compile(rf"\b(?:{'|'.join(alternatives)})", re.IGNORECASE)
+    try:
+        return any(pattern.search(path.read_text(errors="replace")) for path in sources)
+    except OSError:
+        return None
+
+
 def serial_ports(host, kernel_srcdir):
     """Detect native UARTs; USB serial and virtual terminals are separate stacks."""
     try:
@@ -703,8 +726,22 @@ def serial_ports(host, kernel_srcdir):
             pci_class = host.path(f"/sys/bus/pci/devices/{device.name}/class").read_text().strip()
             if not re.fullmatch(r"0x[0-9a-fA-F]{6}", pci_class):
                 return "unknown", "incomplete PCI class inventory"
-            if pci_class.lower().startswith("0x07"):
-                return "on", f"PCI communication controller: {device.name}"
+            base, subclass = int(pci_class[2:4], 16), int(pci_class[4:6], 16)
+            if base != 0x07:
+                continue
+            # 8250_pci binds serial, multiport serial and modem controllers by class
+            # alone. The other subclasses (Intel MEI is 0x0780) are UARTs only when
+            # a serial driver lists their device id.
+            if subclass in (0x00, 0x02, 0x03):
+                return "on", f"PCI serial controller: {device.name}"
+            device_id = host.path(f"/sys/bus/pci/devices/{device.name}/device").read_text().strip()
+            if not re.fullmatch(r"0x[0-9a-fA-F]{4}", device_id):
+                return "unknown", "incomplete PCI device inventory"
+            named = _serial_driver_names_pci_id(kernel_srcdir, int(device_id, 16))
+            if named is None:
+                return "unknown", "target UART source identifiers unavailable"
+            if named:
+                return "on", f"PCI communication controller named by a serial driver: {device.name}"
 
         # Use the target kernel's identifiers, including unbound PNP/ACPI UARTs.
         # Looking only at loaded modules would miss hardware disabled in .config.

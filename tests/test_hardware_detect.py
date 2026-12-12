@@ -108,6 +108,30 @@ class HardwareTests(unittest.TestCase):
                 if path.startswith("sys/bus/"):
                     target.parent.rmdir()
 
+    def test_serial_other_communication_controller_needs_a_serial_driver(self):
+        source = self.serial_fixture()
+        device = "sys/bus/pci/devices/0000:00:16.0"
+        self.write(device + "/class", "0x078000\n")
+        self.write(device + "/device", "0x8d3a\n")
+        # Without pci_ids.h the macros a UART driver may use cannot be resolved.
+        self.assertEqual(serial_ports(self.host, source), ("unknown", "target UART source identifiers unavailable"))
+        self.write("kernel/include/linux/pci_ids.h", "#define PCI_DEVICE_ID_EXAMPLE_UART\t0x1234\n")
+        # Intel MEI is class 0x0780, and no UART driver lists its id.
+        self.assertEqual(serial_ports(self.host, source)[0], "off")
+        for pci_class in ("0x070002", "0x070200", "0x070300"):
+            with self.subTest(pci_class=pci_class):
+                self.write(device + "/class", pci_class + "\n")
+                self.assertEqual(serial_ports(self.host, source)[0], "on")
+        self.write(device + "/class", "0x078000\n")
+        self.write("kernel/include/linux/pci_ids.h", "#define PCI_DEVICE_ID_EXAMPLE_UART\t0x8D3A\n")
+        uart = "kernel/drivers/tty/serial/8250/8250_example.c"
+        for reference in ("0x8D3A", "PCI_DEVICE_ID_EXAMPLE_UART"):
+            with self.subTest(reference=reference):
+                self.write(uart, f"{{ PCI_VDEVICE(INTEL, {reference}) }},\n")
+                self.assertEqual(serial_ports(self.host, source)[0], "on")
+        self.write(uart, "{ PCI_VDEVICE(INTEL, PCI_DEVICE_ID_EXAMPLE_UART_2), 0x8d3ab },\n")
+        self.assertEqual(serial_ports(self.host, source)[0], "off")
+
     def test_serial_console_debug_arguments_and_serdev_keep_support(self):
         source = self.serial_fixture()
         for cmdline in ("earlycon", "earlycon=uart8250,io,0x3f8", "earlyprintk=serial",
