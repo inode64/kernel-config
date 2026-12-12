@@ -443,8 +443,8 @@ class KernelIntegrationTests(unittest.TestCase):
                            FUNCTION_TRACER="n", DYNAMIC_FTRACE="n", KPROBES="n", DEBUG_FS="y",
                            DEBUG_FS_ALLOW_ALL="y",
                            UPROBE_EVENTS="n", EPROBE_EVENTS="n",
-                           RAS="y", PCIEAER="y", ACPI_APEI_GHES="y", MEMORY_FAILURE="y", X86_MCE="y",
-                           MEMORY_HOTPLUG="y", MEMORY_HOTREMOVE="n")
+                           RAS="y", PCIEAER="y", ACPI_APEI_GHES="y", ACPI_APEI_PCIEAER="y",
+                           MEMORY_FAILURE="y", X86_MCE="y", MEMORY_HOTPLUG="y", MEMORY_HOTREMOVE="n")
         self.assert_enabled("EDAC")
         if "config TRACEFS_AUTOMOUNT_DEPRECATED" in (self.tree / "kernel/trace/Kconfig").read_text():
             self.assert_values(TRACEFS_AUTOMOUNT_DEPRECATED="y")

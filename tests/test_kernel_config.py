@@ -2119,8 +2119,8 @@ config HID_LED
         self.assertIn("CONFIG_DM_MULTIPATH_IOA not available", result.stdout)
 
     def test_rasdaemon_profile_keeps_trace_events_after_observability_pruning(self):
-        wanted = ("RAS", "EDAC", "ACPI_APEI", "ACPI_APEI_GHES", "PCIEPORTBUS", "PCIEAER", "FTRACE",
-                  "ENABLE_DEFAULT_TRACERS", "TRACING", "TRACEPOINTS", "EVENT_TRACING", "X86_MCE",
+        wanted = ("RAS", "EDAC", "ACPI_APEI", "ACPI_APEI_GHES", "ACPI_APEI_PCIEAER", "PCIEPORTBUS", "PCIEAER",
+                  "FTRACE", "ENABLE_DEFAULT_TRACERS", "TRACING", "TRACEPOINTS", "EVENT_TRACING", "X86_MCE",
                   "MEMORY_FAILURE", "MEMORY_HOTPLUG", "DEBUG_FS", "DEBUG_FS_ALLOW_ALL", "TRACEFS_AUTOMOUNT_DEPRECATED")
         self.add_symbols("X86", "ARCH_SUPPORTS_MEMORY_FAILURE", "FUNCTION_TRACER", *wanted)
         self.set_baseline_symbols(X86="y", ARCH_SUPPORTS_MEMORY_FAILURE="y", FUNCTION_TRACER="y",
@@ -2159,7 +2159,7 @@ config HID_LED
     def test_rasdaemon_profile_requests_hardware_support_only_with_evidence(self):
         always = ("RAS", "PCIEPORTBUS", "PCIEAER", "FTRACE", "ENABLE_DEFAULT_TRACERS", "TRACING",
                   "TRACEPOINTS", "EVENT_TRACING", "X86_MCE")
-        apei = ("ACPI_APEI", "ACPI_APEI_GHES")
+        apei = ("ACPI_APEI", "ACPI_APEI_GHES", "ACPI_APEI_PCIEAER")
         debugfs = ("DEBUG_FS", "DEBUG_FS_ALLOW_ALL")
         memory = ("MEMORY_FAILURE", "MEMORY_HOTPLUG")
         optional = (*apei, *debugfs, "TRACEFS_AUTOMOUNT_DEPRECATED", *memory)
@@ -2238,13 +2238,17 @@ config HID_LED
             for symbol in debugfs:
                 self.assert_symbol(symbol, "y")
 
-        # HEST means firmware-first errors through GHES; ERST alone needs only APEI.
+        # HEST means firmware-first errors through GHES, PCIe AER ones included;
+        # ERST alone needs only APEI.
         run(tables=("HEST",))
         for symbol in apei:
             self.assert_symbol(symbol, "y")
-        run(tables=("ERST",))
+        result = run(tables=("ERST",))
         self.assert_symbol("ACPI_APEI", "y")
         self.assert_symbol("ACPI_APEI_GHES", "n")
+        self.assert_symbol("ACPI_APEI_PCIEAER", "n")
+        self.assertIn("rasdaemon does not request ACPI_APEI_GHES, ACPI_APEI_PCIEAER: no HEST ACPI table",
+                      result.stdout)
         # Without a readable ACPI table directory nothing is ruled out.
         run(tables=())
         for symbol in apei:

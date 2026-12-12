@@ -6502,10 +6502,14 @@ collect_rasdaemon_requests() {
     else
         skipped+=("ACPI_APEI: no HEST or ERST ACPI table")
     fi
+    # When the firmware keeps AER through _OSC, PCIe errors arrive as GHES
+    # records; without ACPI_APEI_PCIEAER (a bool with no default) GHES only
+    # prints them: no ras:aer_event for rasdaemon and no device recovery.
     if ((ghes)); then
         append_unique_item ACPI_APEI_GHES "$target"
+        append_unique_item ACPI_APEI_PCIEAER "$target"
     else
-        skipped+=("ACPI_APEI_GHES: no HEST ACPI table")
+        skipped+=("ACPI_APEI_GHES, ACPI_APEI_PCIEAER: no HEST ACPI table")
     fi
     if ((legacy || extlog)); then
         append_unique_item DEBUG_FS "$target"
