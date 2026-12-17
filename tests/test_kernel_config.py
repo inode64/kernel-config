@@ -6,11 +6,13 @@ import gzip
 import lzma
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
 import textwrap
 import unittest
+from unittest.mock import patch
 
 from test_initramfs_check import cpio
 from test_hardware_detect import memory_table, serial_host
@@ -72,6 +74,8 @@ if os.environ.get("SIGNAL_PARENT"):
 
 
 class ScriptTests(unittest.TestCase):
+    script = SCRIPT
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="kernel-config-test-")
         self.addCleanup(self.temp.cleanup)
@@ -130,7 +134,7 @@ class ScriptTests(unittest.TestCase):
 
     def run_script(self, *args, env=None, source=None):
         result = subprocess.run(
-            ["bash", str(SCRIPT), str(source or self.tree), *args],
+            [str(self.script), str(source or self.tree), *args],
             cwd=self.root, env=self.env | (env or {}),
             text=True, capture_output=True, timeout=30,
         )
@@ -1099,6 +1103,31 @@ config OLD_DRIVER
         self.assert_symbol("CRYPTO_USER_API_SKCIPHER", "m")
         self.assert_symbol("CRYPTO_USER_API_ENABLE_OBSOLETE", "y")
         self.assert_symbol("OLD_DRIVER", "n")
+
+    def test_pruning_stops_at_commented_menu_and_condition_boundaries(self):
+        self.add_kconfig('''
+            menu "Memory debugging"
+            config INSIDE_MENU
+                bool "Memory checks"
+            endmenu # Memory debugging
+            config STRICT_DEVMEM
+                bool "Filter access to /dev/mem"
+            menuconfig DIAGNOSTICS
+                bool "Debug diagnostics"
+            if DIAGNOSTICS
+            config INSIDE_CONDITION
+                bool "More checks"
+            endif # DIAGNOSTICS
+            config OUTSIDE_CONDITION
+                bool "Keep this setting"
+        ''')
+        self.set_baseline_symbols(INSIDE_MENU="y", STRICT_DEVMEM="y", DIAGNOSTICS="y",
+                                  INSIDE_CONDITION="y", OUTSIDE_CONDITION="y")
+        self.assert_success(self.run_script("--strict", "--prune-debug-trace"))
+        for sym in ("INSIDE_MENU", "INSIDE_CONDITION", "DIAGNOSTICS"):
+            self.assert_symbol(sym, "n")
+        for sym in ("STRICT_DEVMEM", "OUTSIDE_CONDITION"):
+            self.assert_symbol(sym, "y")
 
     def test_pruning_preserves_transitive_selects_from_retained_features(self):
         with (self.tree / "Kconfig").open("a") as stream:
@@ -3854,6 +3883,57 @@ config HID_LED
         self.assert_symbol("DELL_WMI_DDV", "m")
         # Binary MOF is firmware metadata, not hardware.
         self.assert_symbol("WMI_BMOF", "n")
+
+
+class PythonScriptTests(ScriptTests):
+    def setUp(self):
+        super().setUp()
+        # Exercise the exact file copied to a target without the checkout or lib/.
+        self.script = self.root / "kernel-config.py"
+        shutil.copy2(SCRIPT.with_suffix(".py"), self.script)
+
+    def test_cpu_model_name_does_not_replace_numeric_model(self):
+        self.add_symbols("X86", "MODULES", "RAS", "EDAC", "X86_MCE", "X86_MCE_AMD")
+        self.add_symbols("EDAC_DECODE_MCE", "EDAC_AMD64", kind="tristate")
+        self.set_baseline_symbols(X86="y", MODULES="y")
+        env = self.make_host_root(
+            cpuinfo="vendor_id : AuthenticAMD\ncpu family : 25\nmodel : 97\nmodel name : Example CPU\n",
+            memory=memory_table(),
+        )
+        self.assert_success(self.run_script("--strict", "--platform-drivers=auto", env=env))
+        self.assert_symbol("EDAC_DECODE_MCE", "m")
+        self.assert_symbol("EDAC_AMD64", "m")
+
+
+class PythonModuleRestorationTests(unittest.TestCase):
+    def setUp(self):
+        self.probe = runpy.run_path(str(SCRIPT.with_suffix(".py")))["probe_module"]
+
+    def test_failed_module_listing_does_not_unload_anything(self):
+        with patch("subprocess.run", side_effect=[
+            subprocess.CompletedProcess([], 1), subprocess.CalledProcessError(1, ["lsmod"])
+        ]) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.probe("candidate", ["initial"])
+        self.assertEqual([call.args[0] for call in run.call_args_list],
+                         [["modprobe", "candidate"], ["lsmod"]])
+
+    def test_failed_load_restores_dependencies_or_stops(self):
+        for restored in (True, False):
+            with self.subTest(restored=restored):
+                def command(args, **kwargs):
+                    if args == ["lsmod"]:
+                        extra = "" if restored and run.call_count > 2 else "dep 1 0\n"
+                        return subprocess.CompletedProcess(args, 0, "Module Size Used by\ninitial 1 0\n" + extra)
+                    return subprocess.CompletedProcess(args, int(args == ["modprobe", "candidate"]))
+
+                with patch("subprocess.run", side_effect=command) as run:
+                    if restored:
+                        self.assertFalse(self.probe("candidate", ["initial"]))
+                    else:
+                        with self.assertRaisesRegex(ValueError, "could not restore"):
+                            self.probe("candidate", ["initial"])
+                self.assertIn(["modprobe", "-r", "dep"], [call.args[0] for call in run.call_args_list])
 
 
 class ModuleRestorationTests(unittest.TestCase):

@@ -22,6 +22,8 @@ from test_hardware_detect import memory_table, serial_host
 
 @unittest.skipUnless(os.environ.get("KERNEL_TEST_SRCDIR"), "set KERNEL_TEST_SRCDIR for real Kconfig tests")
 class KernelIntegrationTests(unittest.TestCase):
+    script = SCRIPT
+
     @classmethod
     def setUpClass(cls):
         cls.source = Path(os.environ["KERNEL_TEST_SRCDIR"]).resolve()
@@ -63,7 +65,7 @@ class KernelIntegrationTests(unittest.TestCase):
         return host
 
     def run_script(self, *args):
-        result = subprocess.run(["bash", str(SCRIPT), str(self.tree), *args],
+        result = subprocess.run([str(self.script), str(self.tree), *args],
                                 env=self.env, capture_output=True, text=True, timeout=180)
         self.assertEqual((self.source / ".config").read_bytes(), self.original)
         self.assertFalse(list(self.tree.glob(".kernel-config.*")))
@@ -1240,6 +1242,10 @@ class KernelIntegrationTests(unittest.TestCase):
         after = self.config.read_bytes()
         self.assert_success(self.run_script(*args))
         self.assertEqual(self.config.read_bytes(), after)
+
+
+class PythonKernelIntegrationTests(KernelIntegrationTests):
+    script = SCRIPT.with_suffix(".py")
 
 
 if __name__ == "__main__":
