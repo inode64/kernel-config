@@ -2887,6 +2887,7 @@ Options:
   --preempt-dynamic VALUE
   --tick-mode VALUE
   --thp VALUE
+  --thp-shmem VALUE
   --lru-gen VALUE
   --zswap VALUE
   --zswap-compressor VALUE
@@ -2976,6 +2977,7 @@ Notes:
   --preempt-dynamic accepts: keep, on, off (default: keep).
   --tick-mode accepts: keep, periodic, idle, full (default: keep).
   --thp accepts: keep, off, always, madvise, never (default: keep).
+  --thp-shmem accepts: keep, never, always, within_size, advise (default: keep).
   --lru-gen accepts: keep, on, off (default: keep).
   --zswap accepts: keep, on, off (default: keep).
   --zswap-compressor accepts: keep, lzo, lz4, lz4hc, zstd, deflate, 842 (default: keep).
@@ -3034,6 +3036,7 @@ DEFAULTS = {
     "PREEMPT_DYNAMIC": "keep",
     "TICK_MODE": "keep",
     "THP": "keep",
+    "THP_SHMEM": "keep",
     "LRU_GEN": "keep",
     "ZSWAP": "keep",
     "ZSWAP_COMPRESSOR": "keep",
@@ -3133,6 +3136,7 @@ CHOICES = {
     "PREEMPT_DYNAMIC": "keep on off",
     "TICK_MODE": "keep periodic idle full",
     "THP": "keep off always madvise never",
+    "THP_SHMEM": "keep never always within_size advise",
     "LRU_GEN": "keep on off",
     "ZSWAP": "keep on off",
     "ZSWAP_COMPRESSOR": "keep lzo lz4 lz4hc zstd deflate 842",
@@ -3339,11 +3343,15 @@ def validate_options(o):
         compressor = getattr(o, name + "_COMPRESSOR")
         if getattr(o, name) == "off" and compressor != "keep":
             raise ValueError(f"{name}=off conflicts with {name}_COMPRESSOR={compressor}")
+    if o.THP == "off" and o.THP_SHMEM != "keep":
+        raise ValueError(f"THP=off conflicts with THP_SHMEM={o.THP_SHMEM}")
     o.preempt = o.PREEMPT_MODE if o.PREEMPTION == "keep" else o.PREEMPTION
     balancing = o.NUMA_BALANCING_MODE if o.NUMA_BALANCING == "keep" else o.NUMA_BALANCING
     if o.preempt == "rt":
         if o.THP not in ("keep", "off"):
             raise ValueError(f"PREEMPTION=rt conflicts with THP={o.THP}")
+        if o.THP_SHMEM != "keep":
+            raise ValueError(f"PREEMPTION=rt conflicts with THP_SHMEM={o.THP_SHMEM}")
         if balancing == "on":
             raise ValueError("PREEMPTION=rt conflicts with NUMA balancing=on")
 
@@ -4151,6 +4159,13 @@ class KernelConfig:
                     selected,
                     "TRANSPARENT_HUGEPAGE_ALWAYS TRANSPARENT_HUGEPAGE_MADVISE TRANSPARENT_HUGEPAGE_NEVER",
                 )
+        if o.THP_SHMEM != "keep":
+            prefix = "TRANSPARENT_HUGEPAGE_SHMEM_HUGE_"
+            selected = prefix + o.THP_SHMEM.upper()
+            if self.require("TRANSPARENT_HUGEPAGE " + selected):
+                self.forget(prefix)
+                self.request("TRANSPARENT_HUGEPAGE")
+                self.choice(selected, " ".join(prefix + mode.upper() for mode in CHOICES["THP_SHMEM"].split()[1:]))
         self.toggle("LRU_GEN", o.LRU_GEN)
         self.toggle("LRU_GEN_ENABLED", o.LRU_GEN)
         if (o.ZSWAP != "keep" or o.ZSWAP_COMPRESSOR != "keep") and self.require("ZSWAP"):
@@ -4642,6 +4657,13 @@ class KernelConfig:
             "RSEQ SCHED_CLUSTER SCHED_MC SCHED_MC_PRIO SCHED_SMT"
         )
         self.disable("CC_OPTIMIZE_FOR_SIZE SLUB_TINY")
+        # With both built in the kernel picks menu (rating 20) over TEO (rating 19).
+        if (
+            self.enabled("CPU_IDLE_GOV_TEO")
+            and self.overrides.get("CPU_IDLE_GOV_TEO") != "n"
+            and self.overrides.get("CPU_IDLE_GOV_MENU") != "y"
+        ):
+            self.disable("CPU_IDLE_GOV_MENU")
         if self.enabled("EXPERT") and self.enabled("BASE_SMALL") and self.overrides.get("BASE_SMALL") != "y":
             self.disable("BASE_SMALL")
         if self.enabled("SCHED_ALT") and "SCHED_ALT" not in self.protected:
@@ -4715,6 +4737,11 @@ class KernelConfig:
             )
         self.prefer("SLUB_CPU_PARTIAL")
         self.select("TRANSPARENT_HUGEPAGE_MADVISE TRANSPARENT_HUGEPAGE_ALWAYS TRANSPARENT_HUGEPAGE_NEVER")
+        # The madvise policy only reaches memfd and other shared memory when shmem follows the hint too.
+        self.select(
+            "TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ALWAYS "
+            "TRANSPARENT_HUGEPAGE_SHMEM_HUGE_NEVER TRANSPARENT_HUGEPAGE_SHMEM_HUGE_WITHIN_SIZE"
+        )
         self.enable("PERSISTENT_HUGE_ZERO_FOLIO RSEQ_SLICE_EXTENSION")
         if o.ZSWAP != "off":
             self.enable("ZSWAP_SHRINKER_DEFAULT_ON")

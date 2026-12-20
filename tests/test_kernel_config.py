@@ -339,6 +339,7 @@ class ScriptTests(unittest.TestCase):
             "preempt-dynamic",
             "tick-mode",
             "thp",
+            "thp-shmem",
             "lru-gen",
             "zswap",
             "zswap-compressor",
@@ -357,6 +358,8 @@ class ScriptTests(unittest.TestCase):
             ["--zram=off", "--zram-compressor=lz4"],
             ["--numa-support=off", "--numa-balancing=on"],
             ["--preemption=rt", "--thp=madvise"],
+            ["--preemption=rt", "--thp-shmem=advise"],
+            ["--thp=off", "--thp-shmem=advise"],
             ["--preemption=rt", "--numa-balancing=on"],
         ]
         for args in cases:
@@ -865,6 +868,7 @@ class ScriptTests(unittest.TestCase):
             "preempt-dynamic",
             "tick-mode",
             "thp",
+            "thp-shmem",
             "lru-gen",
             "zswap",
             "zswap-compressor",
@@ -893,6 +897,29 @@ class ScriptTests(unittest.TestCase):
                 if mode != "off":
                     for suffix in ["ALWAYS", "MADVISE", "NEVER"]:
                         self.assert_symbol(f"TRANSPARENT_HUGEPAGE_{suffix}", "y" if suffix == mode.upper() else "n")
+
+    def test_thp_shmem_selects_one_policy_and_enables_thp(self):
+        modes = ["never", "always", "within_size", "advise"]
+        prefix = "TRANSPARENT_HUGEPAGE_SHMEM_HUGE_"
+        self.add_symbols("TRANSPARENT_HUGEPAGE", *(prefix + mode.upper() for mode in modes))
+        self.set_baseline_symbols(TRANSPARENT_HUGEPAGE="n")
+        for mode in modes:
+            with self.subTest(mode=mode):
+                self.assert_success(self.run_script("--strict", f"--thp-shmem={mode}"))
+                self.assert_symbol("TRANSPARENT_HUGEPAGE", "y")
+                for other in modes:
+                    self.assert_symbol(prefix + other.upper(), "y" if other == mode else "n")
+
+    def test_thp_shmem_is_rejected_on_trees_without_the_choice(self):
+        # The choice appeared in Linux 6.19; 6.12 and 6.18 LTS only have the sysfs knob.
+        self.add_symbols("TRANSPARENT_HUGEPAGE", "TRANSPARENT_HUGEPAGE_MADVISE")
+        self.set_baseline_symbols(TRANSPARENT_HUGEPAGE="n")
+        result = self.run_script("--strict", "--thp-shmem=advise")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CONFIG_TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE is not defined", result.stderr)
+        self.assert_untouched()
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
+        self.assertNotIn("SHMEM_HUGE", self.config.read_text())
 
     def test_lru_gen_support_and_default(self):
         self.add_symbols("LRU_GEN", "LRU_GEN_ENABLED")
@@ -3631,6 +3658,47 @@ config HID_LED
         self.assert_symbol("TRANSPARENT_HUGEPAGE_MADVISE", "y")
         self.assert_symbol("TRANSPARENT_HUGEPAGE_ALWAYS", "n")
 
+    def test_profiles_default_shmem_thp_to_advise(self):
+        prefix = "TRANSPARENT_HUGEPAGE_SHMEM_HUGE_"
+        self.add_symbols(
+            "TRANSPARENT_HUGEPAGE",
+            "TRANSPARENT_HUGEPAGE_ALWAYS",
+            "TRANSPARENT_HUGEPAGE_MADVISE",
+            *(prefix + mode for mode in ("NEVER", "ALWAYS", "WITHIN_SIZE", "ADVISE")),
+        )
+        cases = [
+            (("--optimization-profile=server",), "ADVISE"),
+            (("--optimization-profile=desktop",), "ADVISE"),
+            (("--optimization-profile=server", "--thp=always"), "ADVISE"),
+            (("--optimization-profile=server", "--thp-shmem=within_size"), "WITHIN_SIZE"),
+            (("--optimization-profile=server", f"--protected-config-symbols={prefix}ADVISE"), "NEVER"),
+            (("--optimization-profile=realtime",), "NEVER"),
+        ]
+        for args, expected in cases:
+            with self.subTest(args=args):
+                self.set_baseline_symbols(TRANSPARENT_HUGEPAGE="y", **{prefix + "NEVER": "y", prefix + "ADVISE": "n"})
+                self.assert_success(self.run_script("--strict", *args))
+                for mode in {"NEVER", "ADVISE", expected}:
+                    self.assert_symbol(prefix + mode, "y" if mode == expected else "n")
+
+    def test_profiles_use_teo_instead_of_menu(self):
+        # With both governors built in, the kernel registers menu (rating 20) ahead of TEO (rating 19).
+        self.add_symbols("CPU_IDLE", "CPU_IDLE_GOV_MENU", "CPU_IDLE_GOV_TEO")
+        cases = [
+            ((), "y", "n"),
+            (("--enable-symbols=CPU_IDLE_GOV_MENU",), "y", "y"),
+            (("--protected-config-symbols=CPU_IDLE_GOV_MENU",), "y", "y"),
+            (("--disable-symbols=CPU_IDLE_GOV_TEO",), "n", "y"),
+            (("--protected-config-symbols=CPU_IDLE_GOV_TEO",), "n", "y"),
+        ]
+        for profile in ("server", "desktop", "realtime"):
+            for args, teo, menu in cases:
+                with self.subTest(profile=profile, args=args):
+                    self.set_baseline_symbols(CPU_IDLE="y", CPU_IDLE_GOV_MENU="y", CPU_IDLE_GOV_TEO="n")
+                    self.assert_success(self.run_script("--strict", f"--optimization-profile={profile}", *args))
+                    self.assert_symbol("CPU_IDLE_GOV_TEO", teo)
+                    self.assert_symbol("CPU_IDLE_GOV_MENU", menu)
+
     def test_desktop_numa_balancing_requires_numa_and_migration(self):
         self.add_symbols("NUMA", "NUMA_BALANCING", "NUMA_BALANCING_DEFAULT_ENABLED", "MIGRATION", "NUMA_MIGRATION")
         self.set_baseline_symbols(NUMA="n", NUMA_BALANCING="n")
@@ -3820,6 +3888,7 @@ config HID_LED
     def test_legacy_rt_and_numa_conflicts_are_checked_before_make(self):
         cases = [
             ("--preempt-mode=rt", "--thp=madvise"),
+            ("--preempt-mode=rt", "--thp-shmem=advise"),
             ("--preempt-mode=rt", "--numa-balancing=on"),
             ("--preempt-mode=rt", "--numa-balancing-mode=on"),
             ("--numa-support=off", "--numa-balancing-mode=on"),
@@ -3838,6 +3907,7 @@ config HID_LED
             "PREEMPT_RT",
             "TRANSPARENT_HUGEPAGE",
             "TRANSPARENT_HUGEPAGE_MADVISE",
+            "TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE",
             "PERSISTENT_HUGE_ZERO_FOLIO",
         )
         for option in ("--thp=off", "--preemption=rt", "--preempt-mode=rt"):
@@ -3847,7 +3917,10 @@ config HID_LED
                     "--strict",
                     "--optimization-profile=server",
                     option,
-                    env={"DROP_SYMBOLS": "PERSISTENT_HUGE_ZERO_FOLIO TRANSPARENT_HUGEPAGE_MADVISE"},
+                    env={
+                        "DROP_SYMBOLS": "PERSISTENT_HUGE_ZERO_FOLIO TRANSPARENT_HUGEPAGE_MADVISE "
+                        "TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE"
+                    },
                 )
                 self.assert_success(result)
                 self.assert_symbol("TRANSPARENT_HUGEPAGE", "n")

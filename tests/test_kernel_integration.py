@@ -1117,6 +1117,30 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         self.assert_values(RAID6_PQ="n", RAID6_PQ_BENCHMARK="n")
 
+    def test_real_profile_uses_teo_instead_of_menu(self):
+        self.prepare_baseline(CPU_IDLE="y", CPU_IDLE_GOV_MENU="y", CPU_IDLE_GOV_TEO="n")
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
+        self.assert_values(CPU_IDLE_GOV_TEO="y", CPU_IDLE_GOV_MENU="n")
+        # Without TEO a tickless kernel needs menu: CPU_IDLE selects it again.
+        self.assert_success(
+            self.run_script("--strict", "--optimization-profile=server", "--disable-symbols=CPU_IDLE_GOV_TEO")
+        )
+        self.assert_values(CPU_IDLE_GOV_TEO="n", CPU_IDLE_GOV_MENU="y")
+
+    def test_real_shmem_thp_profile_default_and_override(self):
+        prefix = "TRANSPARENT_HUGEPAGE_SHMEM_HUGE_"
+        if f"config {prefix}ADVISE" not in (self.tree / "mm/Kconfig").read_text():
+            self.skipTest("the shmem THP default choice is not in this tree (Linux 6.19+)")
+        self.prepare_baseline(TRANSPARENT_HUGEPAGE="y", **{prefix + "ADVISE": "n", prefix + "NEVER": "y"})
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
+        self.assert_values(**{prefix + "ADVISE": "y", prefix + "NEVER": "n"})
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server", "--thp-shmem=within_size"))
+        self.assert_values(**{prefix + "WITHIN_SIZE": "y", prefix + "ADVISE": "n"})
+        self.config.write_bytes(self.original)
+        self.prepare_baseline(TRANSPARENT_HUGEPAGE="n")
+        self.assert_success(self.run_script("--strict", "--thp-shmem=always"))
+        self.assert_values(TRANSPARENT_HUGEPAGE="y", **{prefix + "ALWAYS": "y"})
+
     def test_real_profile_enables_bpf_jit_and_always_on(self):
         self.prepare_baseline(BPF_SYSCALL="y", BPF_JIT="n", BPF_JIT_ALWAYS_ON="n")
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
