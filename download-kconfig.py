@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download current Linux 6.12, 6.18 and mainline Kconfig/Documentation snapshots."""
+"""Download Kconfig/Documentation snapshots of the latest release in each tracked branch and of mainline."""
 
 import argparse
 import http.client
@@ -97,7 +97,9 @@ def download_snapshot(release, destination):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=f"Download Kconfig/Documentation snapshots of the latest {', '.join(BRANCHES)} and mainline releases."
+    )
     parser.add_argument(
         "destination",
         nargs="?",

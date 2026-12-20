@@ -23,6 +23,11 @@ def release(version, moniker="longterm"):
     return {"version": version, "moniker": moniker, "source": f"https://cdn.kernel.org/linux-{version}.tar.xz"}
 
 
+def latest(patch=10):
+    """One release per branch the script tracks, plus mainline, so a new branch needs no test edit."""
+    return [release(f"{branch}.{patch}") for branch in download.BRANCHES] + [release("7.4-rc3", "mainline")]
+
+
 class DownloadTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -83,19 +88,16 @@ class DownloadTests(unittest.TestCase):
                 return result
 
     def test_selects_numeric_latest_stable_and_mainline(self):
+        # 9 sorts after 100 as text; untracked branches and release candidates are ignored.
         releases = [
-            release("6.12.9"),
-            release("6.12.100"),
-            release("6.18.5"),
-            release("6.18.10"),
-            release("6.19.1", "stable"),
-            release("7.4-rc3", "mainline"),
-            release("6.12.999-rc1", "stable"),
+            *latest(9),
+            *latest(100)[:-1],
+            release("5.4.1", "stable"),
+            release(f"{download.BRANCHES[0]}.999-rc1", "stable"),
         ]
-        self.assertEqual(
-            [item["version"] for item in download.select_releases(releases)], ["6.12.100", "6.18.10", "7.4-rc3"]
-        )
-        releases[-2] = release("7.4", "mainline")
+        expected = [f"{branch}.100" for branch in download.BRANCHES] + ["7.4-rc3"]
+        self.assertEqual([item["version"] for item in download.select_releases(releases)], expected)
+        releases[len(download.BRANCHES)] = release("7.4", "mainline")
         self.assertEqual(download.select_releases(releases)[-1]["version"], "7.4")
 
     def test_missing_branch_or_mainline_fails(self):
@@ -186,9 +188,8 @@ class DownloadTests(unittest.TestCase):
         self.assertFalse((self.root / "outside").exists())
 
     def test_main_preflights_all_destinations_before_downloading(self):
-        releases = [release("6.12.100"), release("6.18.10"), release("7.4-rc3", "mainline")]
         (self.output / "linux-7.4-rc3").mkdir()
-        metadata = io.BytesIO(json.dumps({"releases": releases}).encode())
+        metadata = io.BytesIO(json.dumps({"releases": latest()}).encode())
         with patch.object(download.urllib.request, "urlopen", return_value=metadata) as urlopen:
             with contextlib.redirect_stderr(io.StringIO()) as errors:
                 self.assertEqual(download.main([str(self.output)]), 1)
@@ -196,8 +197,8 @@ class DownloadTests(unittest.TestCase):
             urlopen.assert_called_once_with(download.RELEASES_URL, timeout=30)
         self.assertEqual([path.name for path in self.output.iterdir()], ["linux-7.4-rc3"])
 
-    def test_main_downloads_all_three_releases_in_current_directory(self):
-        releases = [release("6.12.100"), release("6.18.10"), release("7.4-rc3", "mainline")]
+    def test_main_downloads_every_release_in_current_directory(self):
+        releases = latest()
         responses = {download.RELEASES_URL: json.dumps({"releases": releases}).encode()}
         for item in releases:
             self.root_name = f"linux-{item['version']}"
@@ -216,7 +217,7 @@ class DownloadTests(unittest.TestCase):
         ):
             self.assertEqual(download.main([]), 0)
         self.assertEqual(
-            {path.name for path in self.output.iterdir()}, {"linux-6.12.100", "linux-6.18.10", "linux-7.4-rc3"}
+            {path.name for path in self.output.iterdir()}, {f"linux-{item['version']}" for item in releases}
         )
         for tree in self.output.iterdir():
             self.assertEqual((tree / "Kconfig").read_bytes(), b"config ROOT\n")

@@ -1369,7 +1369,7 @@ functional tests of mounts, contents, links and xattrs.
 ## Download Kconfig reference snapshots
 
 `download-kconfig.py` queries [kernel.org release metadata](https://www.kernel.org/releases.json)
-for the latest stable releases in the 6.12.x and 6.18.x branches and the current
+for the latest stable releases in the 6.12.x, 6.18.x and 7.3.x branches and the current
 mainline release (including release candidates). It needs Python 3.11.8+ with
 `tarfile` extraction filters and XZ support; no third-party Python packages are needed.
 
