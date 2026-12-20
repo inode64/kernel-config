@@ -9,11 +9,11 @@ report independent of the optimizer's reviewed pruning rules.
 import argparse
 import json
 import os
-from pathlib import Path
 import platform
 import re
 import sys
-
+from pathlib import Path
+from typing import Any
 
 LABEL = re.compile(r"\b(?:legacy|deprecated|obsolete|dangerous|unsafe|unmaintained)\b", re.I)
 HELP = re.compile(
@@ -21,9 +21,10 @@ HELP = re.compile(
     r"|will\s+be\s+removed|not\s+(?:for\s+use\s+in|suitable\s+for|in)\s+production"
     r"|(?:not\s+be\s+enabled|do\s+not\s+(?:use|enable)).{0,70}?production"
     r"|known\s+bugs|data\s+(?:loss|corruption)|filesystem\s+corruption"
-    r"|will\s+be\s+overwritten|may\s+crash|really\s+bad\s+idea", re.I | re.S,
+    r"|will\s+be\s+overwritten|may\s+crash|really\s+bad\s+idea",
+    re.I | re.S,
 )
-QUOTED = re.compile(r'''^(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')(.*)$''', re.S)
+QUOTED = re.compile(r"""^(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')(.*)$""", re.S)
 CONFIG = re.compile(r"(?:config|menuconfig)\s+([A-Za-z0-9_]+)\b")
 BOUNDARY = re.compile(r"(?:menu|endmenu|choice|endchoice|source|rsource|osource|orsource|if|endif|comment)\b")
 
@@ -68,7 +69,7 @@ def kconfig_files(root, arch):
 
 
 def blocks(path):
-    current = None
+    current: dict[str, Any] | None = None
     in_help = False
     help_indent = -1
     continuation = ""
@@ -99,8 +100,14 @@ def blocks(path):
                 yield current
             current = None
         if match:
-            current = {"symbol": match[1], "line": start_line, "type": None,
-                       "prompt": None, "properties": [], "help": []}
+            current = {
+                "symbol": match[1],
+                "line": start_line,
+                "type": None,
+                "prompt": None,
+                "properties": [],
+                "help": [],
+            }
         if current and text and not text.startswith("#"):
             current["properties"].append((start_line, text))
             kind = re.match(r"(bool|tristate|def_bool|def_tristate|int|hex|string)\b(.*)", text)
@@ -109,7 +116,7 @@ def blocks(path):
                 label = None if kind[1].startswith("def_") else prompt(kind[2])
                 if label is not None:
                     current["prompt"] = label
-            elif text.startswith("prompt ") or text.startswith("prompt\t"):
+            elif text.startswith(("prompt ", "prompt\t")):
                 current["prompt"] = prompt(text[6:])
         if text in ("help", "---help---"):
             in_help = True
@@ -123,7 +130,7 @@ def config_values(path):
         return {}
     text = path.read_text()
     values = dict(re.findall(r"^CONFIG_([A-Za-z0-9_]+)=(.*)$", text, re.M))
-    values.update({sym: "n" for sym in re.findall(r"^# CONFIG_([A-Za-z0-9_]+) is not set$", text, re.M)})
+    values.update(dict.fromkeys(re.findall(r"^# CONFIG_([A-Za-z0-9_]+) is not set$", text, re.M), "n"))
     return values
 
 
@@ -147,33 +154,50 @@ def audit(root, config=None, arch=None):
             help_text = "\n".join(text for _, text in block["help"])
             reported_lines = set()
             for match in HELP.finditer(help_text):
-                index = help_text[:match.start()].count("\n")
+                index = help_text[: match.start()].count("\n")
                 if index in reported_lines:
                     continue
                 reported_lines.add(index)
-                end_index = help_text[:match.end()].count("\n")
+                end_index = help_text[: match.end()].count("\n")
                 number = block["help"][index][0]
-                snippet = " ".join(text.strip() for _, text in block["help"][max(0, index-1):end_index+2])
+                snippet = " ".join(text.strip() for _, text in block["help"][max(0, index - 1) : end_index + 2])
                 evidence.append({"category": "help-reference", "line": number, "text": snippet})
             if evidence:
-                entries.append({"symbol": block["symbol"], "type": block["type"],
-                                "prompt": block["prompt"], "file": str(path.relative_to(root)),
-                                "line": block["line"], "value": values.get(block["symbol"], "absent" if config else "unknown"),
-                                "evidence": evidence, "disposition": "review-context"})
+                entries.append(
+                    {
+                        "symbol": block["symbol"],
+                        "type": block["type"],
+                        "prompt": block["prompt"],
+                        "file": str(path.relative_to(root)),
+                        "line": block["line"],
+                        "value": values.get(block["symbol"], "absent" if config else "unknown"),
+                        "evidence": evidence,
+                        "disposition": "review-context",
+                    }
+                )
     entries.sort(key=lambda entry: (entry["value"] not in ("y", "m"), entry["symbol"], entry["file"]))
-    return {"root": str(root), "arch": arch, "config": str(config) if config else None,
-            "scope": "Textual references only; source/depends/select are not evaluated. No automatic removal decisions.",
-            "files": file_count, "entries": entries}
+    return {
+        "root": str(root),
+        "arch": arch,
+        "config": str(config) if config else None,
+        "scope": "Textual references only; source/depends/select are not evaluated. No automatic removal decisions.",
+        "files": file_count,
+        "entries": entries,
+    }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel-srcdir", required=True, type=Path)
     parser.add_argument("--config-file", type=Path, help="relative paths are relative to the kernel tree")
-    parser.add_argument("--arch", default=os.environ.get("ARCH", platform.machine()), help="target architecture, or all")
+    parser.add_argument(
+        "--arch", default=os.environ.get("ARCH", platform.machine()), help="target architecture, or all"
+    )
     parser.add_argument("--format", choices=("text", "json"), default="text")
     args = parser.parse_args()
-    if sys.version_info < (3, 11):
+    # Kept although the linter knows the minimum: an older interpreter that runs
+    # this file gets the requirement instead of a traceback further on.
+    if sys.version_info < (3, 11):  # noqa: UP036
         parser.error("Python 3.11 or later is required")
     root = args.kernel_srcdir.resolve()
     if not (root / "Kconfig").is_file():

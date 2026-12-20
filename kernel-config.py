@@ -20,6 +20,7 @@ from collections import defaultdict, deque
 from fnmatch import fnmatchcase
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 # Initramfs compression, boot images and root device coverage
 
@@ -82,25 +83,16 @@ def shell_literals(path, keys):
         if not stripped or stripped.startswith("#"):
             continue
         if re.match(r"(?:source|\.)\s", stripped):
-            raise Unknown(
-                f"{path}:{number}: sourced configuration cannot be resolved safely"
-            )
+            raise Unknown(f"{path}:{number}: sourced configuration cannot be resolved safely")
         match = re.match(r"(?:export\s+)?([A-Za-z_][A-Za-z_0-9]*)=(.*)$", stripped)
         if not match:
-            raise Unknown(
-                f"{path}:{number}: shell commands/control flow cannot be resolved safely"
-            )
+            raise Unknown(f"{path}:{number}: shell commands/control flow cannot be resolved safely")
         if match[1] not in keys:
-            if any(
-                re.search(r"\b" + re.escape(key) + r"\s*=", stripped) for key in keys
-            ):
+            if any(re.search(r"\b" + re.escape(key) + r"\s*=", stripped) for key in keys):
                 raise Unknown(f"{path}:{number}: nonliteral assignment")
             continue
         raw = match[2]
-        if (
-            match[1] == "GK_SHARE"
-            and raw.strip() == '"${GK_SHARE:-/usr/share/genkernel}"'
-        ):
+        if match[1] == "GK_SHARE" and raw.strip() == '"${GK_SHARE:-/usr/share/genkernel}"':
             result[match[1]] = os.environ.get("GK_SHARE") or "/usr/share/genkernel"
             continue
         if any(char in raw for char in ("$", "`", ";", "\\")):
@@ -118,9 +110,7 @@ def normalize_format(value):
     if value is True or str(value).lower() == "true":
         return "xz"
     value = str(value).lower()
-    return {"lzop": "lzo", "gz": "gzip", "bz2": "bzip2", "zst": "zstd"}.get(
-        value, value
-    )
+    return {"lzop": "lzo", "gz": "gzip", "bz2": "bzip2", "zst": "zstd"}.get(value, value)
 
 
 def scan_cpio(data, offset, names=None):
@@ -240,9 +230,7 @@ def lzo_frame_end(data, start):
         take(1)  # level
     flags = int.from_bytes(take(4), "big")
     if flags & (0x800 | 0x40 | 0x2 | 0x200) or (flags & 0x101) not in (1, 0x100):
-        raise ValueError(
-            "LZO flags/checksum layout unsupported by the kernel initramfs decoder"
-        )
+        raise ValueError("LZO flags/checksum layout unsupported by the kernel initramfs decoder")
     take(8 + (4 if version >= 0x0940 else 0))  # mode, mtime
     take(take(1)[0] + 4)  # filename and header checksum
     while True:
@@ -265,44 +253,39 @@ def inspect_image(path):
     if len(data) > MAX_IMAGE:
         raise Unknown("image exceeds 128 MiB inspection limit")
     offset, expanded = 0, 0
-    members, names = [], []
+    members: list[dict[str, Any]] = []
+    names: list[str] = []
     while offset < len(data):
         if len(members) >= MAX_MEMBERS:
             raise Unknown("image member limit exceeded")
         if data[offset] == 0:
-            offset = re.compile(b"\x00*").match(data, offset).end()
+            # \x00* matches at any offset, if only an empty run.
+            offset = re.compile(b"\x00*").match(data, offset).end()  # type: ignore[union-attr]
             continue
         start = offset
         head = data[offset : offset + 16]
-        member = {"offset": offset}
+        member: dict[str, Any] = {"offset": offset}
         if head.startswith((b"070701", b"070702")):
             member["format"] = "none"
             offset = scan_cpio(data, offset, names)
         elif head.startswith(b"\x28\xb5\x2f\xfd"):
-            member.update(
-                format="zstd", validation="framing only; payload/checksum not verified"
-            )
+            member.update(format="zstd", validation="framing only; payload/checksum not verified")
             offset = zstd_frame_end(data, offset)
         elif head.startswith(b"\x04\x22\x4d\x18"):
-            raise ValueError(
-                "modern LZ4 frame: the kernel initramfs decoder requires legacy LZ4"
-            )
+            raise ValueError("modern LZ4 frame: the kernel initramfs decoder requires legacy LZ4")
         elif head.startswith(b"\x02\x21\x4c\x18"):
-            member.update(
-                format="lz4", validation="legacy framing only; payload not verified"
-            )
+            member.update(format="lz4", validation="legacy framing only; payload not verified")
             offset = lz4_frame_end(data, offset)
         elif head.startswith(b"\x89LZO\x00\x0d\x0a\x1a\x0a"):
-            member.update(
-                format="lzo", validation="framing only; payload/checksums not verified"
-            )
+            member.update(format="lzo", validation="framing only; payload/checksums not verified")
             offset = lzo_frame_end(data, offset)
         else:
+            # The lzma, zlib and bz2 decompressors share decompress(), eof and
+            # unused_data, but no base class.
+            decoder: Any
             if head.startswith(b"\xfd7zXZ\x00"):
                 if len(head) < 12 or head[6] != 0 or head[7] not in (0, 1):
-                    raise ValueError(
-                        "XZ requires CRC32 or no integrity check; CRC64/SHA256 are unsupported"
-                    )
+                    raise ValueError("XZ requires CRC32 or no integrity check; CRC64/SHA256 are unsupported")
                 kind, decoder = (
                     "xz",
                     lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=MAX_EXPANDED),
@@ -315,14 +298,10 @@ def inspect_image(path):
             elif len(head) >= 13 and head[0] == 0x5D:
                 kind, decoder = (
                     "lzma",
-                    lzma.LZMADecompressor(
-                        format=lzma.FORMAT_ALONE, memlimit=MAX_EXPANDED
-                    ),
+                    lzma.LZMADecompressor(format=lzma.FORMAT_ALONE, memlimit=MAX_EXPANDED),
                 )
             else:
-                raise Unknown(
-                    f"unrecognized image member at offset {offset} (UKI/wrappers are not supported)"
-                )
+                raise Unknown(f"unrecognized image member at offset {offset} (UKI/wrappers are not supported)")
             member["format"] = kind
             try:
                 output = decoder.decompress(data[offset:], MAX_EXPANDED - expanded + 1)
@@ -338,7 +317,7 @@ def inspect_image(path):
             pos = 0
             while pos < len(output):
                 if output[pos] == 0:
-                    pos = re.compile(b"\x00*").match(output, pos).end()
+                    pos = re.compile(b"\x00*").match(output, pos).end()  # type: ignore[union-attr]
                 else:
                     pos = scan_cpio(output, pos, names)
             member["validation"] = "decompression and CPIO framing"
@@ -347,9 +326,7 @@ def inspect_image(path):
         members.append(member)
     if not members:
         raise ValueError("empty initramfs image")
-    microcode = sorted(
-        MICROCODE_FILES[name] for name in set(names) if name in MICROCODE_FILES
-    )
+    microcode = sorted(MICROCODE_FILES[name] for name in set(names) if name in MICROCODE_FILES)
     return {"path": str(path), "members": members, "microcode": microcode}
 
 
@@ -359,7 +336,7 @@ def cpu_microcode_name(root):
         text = (Path(root) / "proc/cpuinfo").read_text(errors="replace")
     except OSError:
         return None
-    fields = {}
+    fields: dict[str, str] = {}
     for line in text.splitlines():
         key, sep, value = line.partition(":")
         if not sep:
@@ -368,20 +345,14 @@ def cpu_microcode_name(root):
             continue
         fields.setdefault(key.strip(), value.strip())
     try:
-        family, model, stepping = (
-            int(fields[key]) for key in ("cpu family", "model", "stepping")
-        )
+        family, model, stepping = (int(fields[key]) for key in ("cpu family", "model", "stepping"))
     except (KeyError, ValueError):
         return None
     vendor = fields.get("vendor_id")
     if vendor == "GenuineIntel":
         return f"intel-ucode/{family:02x}-{model:02x}-{stepping:02x}"
     if vendor == "AuthenticAMD":
-        return (
-            "amd-ucode/microcode_amd.bin"
-            if family < 0x15
-            else f"amd-ucode/microcode_amd_fam{family:02x}h.bin"
-        )
+        return "amd-ucode/microcode_amd.bin" if family < 0x15 else f"amd-ucode/microcode_amd_fam{family:02x}h.bin"
     return None
 
 
@@ -416,7 +387,7 @@ def bootloader_images(root):
             lines = (root / name).read_text(errors="replace").splitlines()
         except OSError:
             continue
-        files = None
+        files: list[str] | None = None
         for line in lines:
             parts = line.split()
             if not parts:
@@ -435,9 +406,7 @@ def bootloader_images(root):
         paths, notes = [], []
         for file in files:
             if release and release in Path(file).name:
-                notes.append(
-                    f"{file} is the initramfs of {release}; the new kernel gets its own"
-                )
+                notes.append(f"{file} is the initramfs of {release}; the new kernel gets its own")
                 continue
             # GRUB paths start at the root of the partition that holds /boot.
             candidates = (root / file.lstrip("/"), root / "boot" / file.lstrip("/"))
@@ -465,9 +434,7 @@ def ugrd_capabilities(command):
     args = shlex.split(first[2:])
     if args and Path(args[0]).name == "env":
         args = args[1:]
-    if len(args) != 1 or not re.fullmatch(
-        r"python(?:3(?:\.\d+)?)?", Path(args[0]).name
-    ):
+    if len(args) != 1 or not re.fullmatch(r"python(?:3(?:\.\d+)?)?", Path(args[0]).name):
         raise Unknown("ugrd interpreter could not be determined")
     interpreter = shutil.which(args[0])
     if not interpreter:
@@ -511,18 +478,14 @@ class Inspector:
         for name in ("/etc/kernel/install.conf", "/usr/lib/kernel/install.conf"):
             path = self.path(name)
             if path.exists():
-                setting = shell_literals(path, {"initrd_generator"}).get(
-                    "initrd_generator"
-                )
+                setting = shell_literals(path, {"initrd_generator"}).get("initrd_generator")
                 if setting:
                     return setting, str(path)
                 break
         available = [name for name in ("genkernel", "ugrd") if self.which(name)]
         if len(available) == 1:
             return available[0], "only installed supported generator (inferred)"
-        raise Unknown(
-            "no unambiguous generator; select --initramfs-generator explicitly"
-        )
+        raise Unknown("no unambiguous generator; select --initramfs-generator explicitly")
 
     def discover(
         self,
@@ -570,9 +533,7 @@ class Inspector:
         if boot_images:
             # The bootloader passes these to every kernel, alongside any initramfs.
             paths, notes = bootloader_images(self.root)
-            images += [
-                (path, "loaded by GRUB with the running kernel") for path in paths
-            ]
+            images += [(path, "loaded by GRUB with the running kernel") for path in paths]
             result["notes"].extend(notes)
             if paths:
                 result["needs_initrd"] = True
@@ -582,17 +543,11 @@ class Inspector:
                 inspected = inspect_image(path)
                 inspected["origin"] = origin
                 result["images"].append(inspected)
-                result["required_formats"].extend(
-                    m["format"] for m in inspected["members"] if m["format"] != "none"
-                )
+                result["required_formats"].extend(m["format"] for m in inspected["members"] if m["format"] != "none")
             except Unknown as exc:
-                result["issues"].append(
-                    {"status": "unknown", "message": f"{path}: {exc}"}
-                )
+                result["issues"].append({"status": "unknown", "message": f"{path}: {exc}"})
             except (OSError, ValueError) as exc:
-                result["issues"].append(
-                    {"status": "incompatible", "message": f"{path}: {exc}"}
-                )
+                result["issues"].append({"status": "incompatible", "message": f"{path}: {exc}"})
         result["required_formats"] = sorted(set(result["required_formats"]))
         return result
 
@@ -601,29 +556,21 @@ class Inspector:
         result["version"] = caps["version"]
         # Capabilities below are verified for ugrd 2.x/PyCPIO's xz/zstd writer.
         if not caps["version"].startswith("2."):
-            raise Unknown(
-                f"ugrd {caps['version']}: compression adapter supports 2.x; inspect image explicitly"
-            )
+            raise Unknown(f"ugrd {caps['version']}: compression adapter supports 2.x; inspect image explicitly")
         path = Path(config) if config else self.path("/etc/ugrd/config.toml")
         settings = {}
         if path.exists():
             settings = tomllib.loads(path.read_text())
         elif config:
             raise Unknown(f"missing ugrd configuration: {path}")
-        if any(
-            key in settings for key in ("imports", "custom_parameters", "module_path")
-        ):
-            raise Unknown(
-                "custom ugrd build hooks/parameters require manual compression verification"
-            )
+        if any(key in settings for key in ("imports", "custom_parameters", "module_path")):
+            raise Unknown("custom ugrd build hooks/parameters require manual compression verification")
         result["config"] = str(path)
         self.root_coverage(result, "ugrd", settings)
         value = settings.get("cpio_compression", caps["default"])
         if compression != "auto":
             value = compression
-            result["notes"].append(
-                "Producer CLI compression override supplied; builder configuration was not edited"
-            )
+            result["notes"].append("Producer CLI compression override supplied; builder configuration was not edited")
         value = normalize_format(value)
         if value not in ("none", "xz", "zstd"):
             result["issues"].append(
@@ -657,9 +604,7 @@ class Inspector:
         table_keys = set(re.findall(r"^(GKICM_\w+)\s*=", table_text, re.MULTILINE))
         methods = shell_literals(table, table_keys)
         defaults_path = share / "defaults/config.sh"
-        defaults = shell_literals(
-            defaults_path, {"DEFAULT_COMPRESS_INITRD", "DEFAULT_COMPRESS_INITRD_TYPE"}
-        )
+        defaults = shell_literals(defaults_path, {"DEFAULT_COMPRESS_INITRD", "DEFAULT_COMPRESS_INITRD_TYPE"})
         path = Path(config) if config else self.path("/etc/genkernel.conf")
         settings = shell_literals(path, keys | table_keys) if path.exists() else {}
         if config and not path.exists():
@@ -684,27 +629,15 @@ class Inspector:
             "false",
             "0",
         ):
-            raise Unknown(
-                "integrated genkernel initramfs needs CONFIG_INITRAMFS_SOURCE/COMPRESSION review"
-            )
-        enabled = settings.get(
-            "COMPRESS_INITRD", defaults.get("DEFAULT_COMPRESS_INITRD", "")
-        )
+            raise Unknown("integrated genkernel initramfs needs CONFIG_INITRAMFS_SOURCE/COMPRESSION review")
+        enabled = settings.get("COMPRESS_INITRD", defaults.get("DEFAULT_COMPRESS_INITRD", ""))
         if enabled.lower() not in ("yes", "true", "1", "no", "false", "0"):
             raise Unknown("cannot resolve genkernel COMPRESS_INITRD")
-        value = settings.get(
-            "COMPRESS_INITRD_TYPE", defaults.get("DEFAULT_COMPRESS_INITRD_TYPE", "")
-        )
-        value = (
-            normalize_format(value)
-            if enabled.lower() in ("yes", "true", "1")
-            else "none"
-        )
+        value = settings.get("COMPRESS_INITRD_TYPE", defaults.get("DEFAULT_COMPRESS_INITRD_TYPE", ""))
+        value = normalize_format(value) if enabled.lower() in ("yes", "true", "1") else "none"
         if compression != "auto":
             value = compression
-            result["notes"].append(
-                "Producer CLI compression override supplied; builder configuration was not edited"
-            )
+            result["notes"].append("Producer CLI compression override supplied; builder configuration was not edited")
         result["compression"] = value
         if value == "none":
             return
@@ -713,28 +646,21 @@ class Inspector:
             if not key.endswith("_KOPTNAME"):
                 continue
             fmt = normalize_format(name)
-            command = shlex.split(
-                methods.get(key.removesuffix("_KOPTNAME") + "_CMD", "")
-            )
+            command = shlex.split(methods.get(key.removesuffix("_KOPTNAME") + "_CMD", ""))
             if fmt not in FORMATS or not command:
                 continue
             supported.add(fmt)
             if not self.which(command[0]):
                 continue
             if fmt == "xz" and not any(
-                arg in ("--check=crc32", "--check=none", "-Ccrc32", "-Cnone")
-                for arg in command
+                arg in ("--check=crc32", "--check=none", "-Ccrc32", "-Cnone") for arg in command
             ):
                 if value in (fmt, "best", "fastest"):
-                    raise Unknown(
-                        "genkernel XZ command does not explicitly use CRC32/none"
-                    )
+                    raise Unknown("genkernel XZ command does not explicitly use CRC32/none")
                 continue
             if fmt == "lz4" and "-l" not in command:
                 if value in (fmt, "best", "fastest"):
-                    raise Unknown(
-                        "genkernel LZ4 command does not explicitly select legacy framing (-l)"
-                    )
+                    raise Unknown("genkernel LZ4 command does not explicitly select legacy framing (-l)")
                 continue
             available.add(fmt)
         if value in ("best", "fastest"):
@@ -770,9 +696,7 @@ class Inspector:
         """Root mount source from mountinfo, or None (with a note) when it is not a block device."""
         mountinfo = self.path("/proc/self/mountinfo")
         if not mountinfo.is_file():
-            result["notes"].append(
-                "Root coverage not checked: /proc/self/mountinfo is unavailable"
-            )
+            result["notes"].append("Root coverage not checked: /proc/self/mountinfo is unavailable")
             return None
         source = None
         for line in mountinfo.read_text().splitlines():
@@ -781,9 +705,7 @@ class Inspector:
             if separator and len(fields) >= 5 and fields[4] == "/" and len(tail) >= 2:
                 source = tail[1]  # last record wins, like the kernel's view of /
         if source is None:
-            result["notes"].append(
-                "Root coverage not checked: no / mount in /proc/self/mountinfo"
-            )
+            result["notes"].append("Root coverage not checked: no / mount in /proc/self/mountinfo")
             return None
         if not source.startswith("/dev/"):
             result["notes"].append(
@@ -831,16 +753,8 @@ class Inspector:
             )
         elif (device / "dm/uuid").is_file():
             uuid = self.read_attr(device / "dm/uuid")
-            kind = (
-                "lvm"
-                if uuid.startswith("LVM-")
-                else "crypt"
-                if uuid.startswith("CRYPT-")
-                else "dm"
-            )
-            layers.append(
-                {"type": kind, "name": self.read_attr(device / "dm/name") or name}
-            )
+            kind = "lvm" if uuid.startswith("LVM-") else "crypt" if uuid.startswith("CRYPT-") else "dm"
+            layers.append({"type": kind, "name": self.read_attr(device / "dm/name") or name})
         elif (device / "partition").is_file():
             parent = device.resolve().parent.name
             return layers + self.block_layers(parent, depth + 1, visited)
@@ -852,24 +766,18 @@ class Inspector:
 
     def other_md_arrays(self, exclude):
         """Active md arrays (md/level set) that are not part of the root device chain."""
-        names = []
-        for device in sorted(self.path("/sys/class/block").glob("md*")):
-            if (
-                device.name not in exclude
-                and (device / "md").is_dir()
-                and self.read_attr(device / "md/level")
-            ):
-                names.append(device.name)
-        return names
+        return [
+            device.name
+            for device in sorted(self.path("/sys/class/block").glob("md*"))
+            if device.name not in exclude and (device / "md").is_dir() and self.read_attr(device / "md/level")
+        ]
 
     def mdadm_conf_lists(self, uuid, settings):
         """Whether the initramfs mdadm.conf will name the root array (ugrd copies the host file)."""
         for copy in settings.get("copies", {}).values():
             if isinstance(copy, dict) and copy.get("destination") == "/etc/mdadm.conf":
                 return True
-        wanted = re.sub(
-            r"[^0-9a-f]", "", uuid.lower()
-        )  # sysfs prints %pU (dashes), mdadm uses colons
+        wanted = re.sub(r"[^0-9a-f]", "", uuid.lower())  # sysfs prints %pU (dashes), mdadm uses colons
         if not wanted:
             return False
         conf = self.path("/etc/mdadm.conf")
@@ -888,9 +796,7 @@ class Inspector:
             return
         name = self.block_name(source)
         if name is None:
-            result["notes"].append(
-                f"Root coverage not checked: {source} could not be mapped to a sysfs block device"
-            )
+            result["notes"].append(f"Root coverage not checked: {source} could not be mapped to a sysfs block device")
             return
         layers = self.block_layers(name)
         md_layers = [layer for layer in layers if layer["type"] == "md"]
@@ -899,9 +805,7 @@ class Inspector:
             "layers": layers,
             "modules": {},
             "mdadm_conf": "n/a",
-            "other_md": self.other_md_arrays({layer["name"] for layer in md_layers})
-            if md_layers
-            else [],
+            "other_md": self.other_md_arrays({layer["name"] for layer in md_layers}) if md_layers else [],
         }
         result["root"] = root
         if generator != "ugrd":
@@ -932,10 +836,7 @@ class Inspector:
         dm_root = (
             bool(layers)
             and layers[0]["type"] in ("lvm", "crypt", "dm")
-            and all(
-                settings.get(key, True) is not False
-                for key in ("hostonly", "autodetect_dm")
-            )
+            and all(settings.get(key, True) is not False for key in ("hostonly", "autodetect_dm"))
         )
         for layer in layers:
             module = ROOT_LAYER_MODULES.get(layer["type"])
@@ -989,37 +890,28 @@ def describe_layers(layers):
 def evaluate(evidence, values):
     issues = list(evidence["issues"])
     if evidence["needs_initrd"] and values.get("BLK_DEV_INITRD") != "y":
-        issues.append(
-            {"status": "incompatible", "message": "CONFIG_BLK_DEV_INITRD must be y"}
-        )
-    for fmt in evidence["required_formats"]:
-        if values.get("RD_" + fmt.upper()) != "y":
-            issues.append(
-                {
-                    "status": "incompatible",
-                    "message": f"CONFIG_RD_{fmt.upper()} must be built in (=y)",
-                }
-            )
+        issues.append({"status": "incompatible", "message": "CONFIG_BLK_DEV_INITRD must be y"})
+    issues.extend(
+        {"status": "incompatible", "message": f"CONFIG_RD_{fmt.upper()} must be built in (=y)"}
+        for fmt in evidence["required_formats"]
+        if values.get("RD_" + fmt.upper()) != "y"
+    )
     # Built-in microcode wins: the early loader reads the initrd only when
     # EXTRA_FIRMWARE has no blob for the CPU (get_microcode_blob, find_blobs_in_containers).
     blob = evidence.get("cpu_microcode")
     if blob and blob in values.get("EXTRA_FIRMWARE", "").strip('"').split():
-        for image in evidence["images"]:
-            if any(blob.startswith(prefix) for prefix in image.get("microcode", ())):
-                issues.append(
-                    {
-                        "status": "warning",
-                        "message": (
-                            f"CONFIG_EXTRA_FIRMWARE builds in {blob}: the kernel uses it and ignores the microcode in "
-                            f"{image['path']}, so a microcode update needs a kernel rebuild"
-                        ),
-                    }
-                )
-    candidates = [
-        fmt
-        for fmt in evidence["dynamic_formats"]
-        if values.get("RD_" + fmt.upper()) == "y"
-    ]
+        issues.extend(
+            {
+                "status": "warning",
+                "message": (
+                    f"CONFIG_EXTRA_FIRMWARE builds in {blob}: the kernel uses it and ignores the microcode in "
+                    f"{image['path']}, so a microcode update needs a kernel rebuild"
+                ),
+            }
+            for image in evidence["images"]
+            if any(blob.startswith(prefix) for prefix in image.get("microcode", ()))
+        )
+    candidates = [fmt for fmt in evidence["dynamic_formats"] if values.get("RD_" + fmt.upper()) == "y"]
     if evidence["dynamic_formats"] and not candidates:
         issues.append(
             {
@@ -1033,22 +925,18 @@ def evaluate(evidence, values):
         if layer["type"] == "md" and layer.get("level") in RAID_LEVEL_KCONFIG:
             symbols.append(RAID_LEVEL_KCONFIG[layer["level"]])
         detail = layer.get("level") or layer.get("name") or layer["type"]
-        for symbol in symbols:
-            if values.get(symbol) not in ("y", "m"):
-                issues.append(
-                    {
-                        "status": "incompatible",
-                        "message": f"CONFIG_{symbol} must be y or m for the root device ({root['source']} {detail})",
-                    }
-                )
+        issues.extend(
+            {
+                "status": "incompatible",
+                "message": f"CONFIG_{symbol} must be y or m for the root device ({root['source']} {detail})",
+            }
+            for symbol in symbols
+            if values.get(symbol) not in ("y", "m")
+        )
     status = "compatible" if evidence["needs_initrd"] else "not checked"
     blocking = [i for i in issues if i["status"] != "warning"]
     if blocking:
-        status = (
-            "incompatible"
-            if any(i["status"] == "incompatible" for i in blocking)
-            else "unknown"
-        )
+        status = "incompatible" if any(i["status"] == "incompatible" for i in blocking) else "unknown"
     return {
         **evidence,
         "status": status,
@@ -1064,9 +952,7 @@ def blocking_issues(issues):
 
 def render(result, values):
     print(f"Initramfs compression: {result['status']}")
-    print(
-        f"  Generator: {result['generator']} {result['version']} ({result['source']})"
-    )
+    print(f"  Generator: {result['generator']} {result['version']} ({result['source']})")
     print(f"  Producer format: {result['compression'] or 'unknown'}")
     root = result.get("root")
     if root:
@@ -1074,18 +960,14 @@ def render(result, values):
         for module, state in root["modules"].items():
             print(f"    {module}: {state}")
         if root["other_md"]:
-            print(
-                f"    Other md arrays: {', '.join(root['other_md'])} (mdadm.conf: {root['mdadm_conf']})"
-            )
+            print(f"    Other md arrays: {', '.join(root['other_md'])} (mdadm.conf: {root['mdadm_conf']})")
     for image in result["images"]:
         extra = (
             f"; early microcode: {', '.join(p.rstrip('/') for p in image['microcode'])}"
             if image.get("microcode")
             else ""
         )
-        print(
-            f"  Image: {image['path']} ({image.get('origin', 'supplied image')}{extra})"
-        )
+        print(f"  Image: {image['path']} ({image.get('origin', 'supplied image')}{extra})")
         for member in image["members"]:
             print(
                 f"    offset={member['offset']} format={member['format']} {member.get('check', '')} {member.get('validation', '')}"
@@ -1104,9 +986,7 @@ def render(result, values):
         print(f"  {issue['status']}: {issue['message']}")
     for note in result["notes"]:
         print("  Note: " + note)
-    print(
-        "  Scope: compression compatibility; no builder was run and bootability is not certified."
-    )
+    print("  Scope: compression compatibility; no builder was run and bootability is not certified.")
 
 
 # Host inventory and driver resolution
@@ -1120,7 +1000,7 @@ class Host:
         # Captured sysfs can contain absolute /sys links. Resolve them inside
         # the capture, never against the build host's live /sys.
         pending = deque(Path(name).parts)
-        parts = []
+        parts: list[str] = []
         links = 0
         while pending:
             part = pending.popleft()
@@ -1197,9 +1077,7 @@ class Aliases:
 
     def match(self, modalias):
         patterns = self.patterns[modalias.split(":", 1)[0]] + self.patterns["*"]
-        return {
-            module for pattern, module in patterns if fnmatchcase(modalias, pattern)
-        }
+        return {module for pattern, module in patterns if fnmatchcase(modalias, pattern)}
 
 
 BUS_PARENTS = {
@@ -1471,9 +1349,7 @@ class SourceResolver:
                 line = raw_line.split("#", 1)[0].strip()
                 if not line:
                     continue
-                m = re.match(
-                    r"^obj-\$\(CONFIG_[A-Za-z0-9_]+\)\s*[-+?:]?=\s*(.+)$", line
-                )
+                m = re.match(r"^obj-\$\(CONFIG_[A-Za-z0-9_]+\)\s*[-+?:]?=\s*(.+)$", line)
                 if m:
                     for item in m.group(1).split():
                         if item.endswith(".o") and "/" not in item:
@@ -1488,10 +1364,7 @@ class SourceResolver:
                     for item in m.group(2).split():
                         if item.endswith(".o") and "/" not in item:
                             comp_sources[item].add(target)
-        comp_map = {
-            src: {t for t in targets if f"{t}.o" in direct_objs}
-            for src, targets in comp_sources.items()
-        }
+        comp_map = {src: {t for t in targets if f"{t}.o" in direct_objs} for src, targets in comp_sources.items()}
         cached = (direct_objs, comp_map)
         self._kbuild_cache[directory] = cached
         return cached
@@ -1508,19 +1381,13 @@ class SourceResolver:
             ids = [
                 part
                 for part in modalias[5:].split(":")
-                if part
-                and part not in STRUCTURAL_ACPI_IDS
-                and re.fullmatch(r"[A-Za-z0-9_]{4,16}", part)
+                if part and part not in STRUCTURAL_ACPI_IDS and re.fullmatch(r"[A-Za-z0-9_]{4,16}", part)
             ]
             for ident in ids:
                 needle = f'"{ident}"'
                 modules = set()
                 for cfile, text in self._iter_c_files(SOURCE_SCAN_DIRS["acpi"]):
-                    if (
-                        needle in text
-                        and "acpi_device_id" in text
-                        and "MODULE_DEVICE_TABLE" in text
-                    ):
+                    if needle in text and "acpi_device_id" in text and "MODULE_DEVICE_TABLE" in text:
                         modules.update(self._modules_for_source(cfile))
                 if modules:
                     return sorted(modules)
@@ -1532,26 +1399,19 @@ class SourceResolver:
             pattern = re.compile(rf'\{{\s*"{re.escape(ident)}"\s*,')
             modules = set()
             for cfile, text in self._iter_c_files(SOURCE_SCAN_DIRS["i2c"]):
-                if (
-                    "i2c_device_id" in text
-                    and "MODULE_DEVICE_TABLE" in text
-                    and pattern.search(text)
-                ):
+                if "i2c_device_id" in text and "MODULE_DEVICE_TABLE" in text and pattern.search(text):
                     modules.update(self._modules_for_source(cfile))
             return sorted(modules)
         if modalias.startswith("wmi:"):
             guid = modalias[4:]
-            if not re.fullmatch(
-                r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}", guid
-            ):
+            if not re.fullmatch(r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}", guid):
                 return []
             pattern = re.compile(rf'"{re.escape(guid)}"', re.IGNORECASE)
             modules = set()
             for cfile, text in self._iter_c_files(SOURCE_SCAN_DIRS["wmi"]):
-                if any(
-                    marker in text
-                    for marker in ("wmi_device_id", "wmi_driver", "MODULE_ALIAS")
-                ) and pattern.search(text):
+                if any(marker in text for marker in ("wmi_device_id", "wmi_driver", "MODULE_ALIAS")) and pattern.search(
+                    text
+                ):
                     for module in self._modules_for_source(cfile):
                         modules.add(module)
                         self._wmi_sources.setdefault(module, text)
@@ -1605,25 +1465,17 @@ class SourceResolver:
             return []
         alias = f'MODULE_ALIAS("platform:{name}")'
         id_pattern = re.compile(rf'\.name\s*=\s*"{re.escape(name)}"')
-        found = {}
+        found: dict[str, Path] = {}
         for cfile, text in self._iter_c_files(SOURCE_SCAN_DIRS["platform"]):
             if "MODULE_DEVICE_TABLE" not in text and "MODULE_ALIAS" not in text:
                 continue
             matched = alias in text
-            if (
-                not matched
-                and "platform_device_id" in text
-                and "MODULE_DEVICE_TABLE" in text
-            ):
+            if not matched and "platform_device_id" in text and "MODULE_DEVICE_TABLE" in text:
                 matched = id_pattern.search(text) is not None
                 if not matched:
                     # { .name = DRV_NAME } with #define DRV_NAME "cros-ec-debugfs".
-                    for macro, value in re.findall(
-                        r'#define\s+([A-Za-z0-9_]+)\s+"([^"]*)"', text
-                    ):
-                        if value == name and re.search(
-                            rf"\.name\s*=\s*{re.escape(macro)}\b", text
-                        ):
+                    for macro, value in re.findall(r'#define\s+([A-Za-z0-9_]+)\s+"([^"]*)"', text):
+                        if value == name and re.search(rf"\.name\s*=\s*{re.escape(macro)}\b", text):
                             matched = True
                             break
             if not matched:
@@ -1649,17 +1501,11 @@ class SourceResolver:
             text = re.sub(r"\\\n", " ", text)
             for raw_line in text.splitlines():
                 line = raw_line.split("#", 1)[0].strip()
-                match = re.match(
-                    r"^obj-\$\(CONFIG_([A-Za-z0-9_]+)\)\s*[-+?:]?=\s*(.+)$", line
-                )
+                match = re.match(r"^obj-\$\(CONFIG_([A-Za-z0-9_]+)\)\s*[-+?:]?=\s*(.+)$", line)
                 if not match:
                     continue
                 for item in match.group(2).split():
-                    if (
-                        item.endswith(".o")
-                        and "/" not in item
-                        and Path(item).stem.replace("-", "_") == module
-                    ):
+                    if item.endswith(".o") and "/" not in item and Path(item).stem.replace("-", "_") == module:
                         symbol = match.group(1)
         if not symbol:
             return ""
@@ -1677,11 +1523,7 @@ class SourceResolver:
             if not match:
                 continue
             head = match.group(1).split("\nhelp", 1)[0]
-            depends = "\n".join(
-                line
-                for line in head.splitlines()
-                if re.match(r"\s*(depends on|select)\b", line)
-            )
+            depends = "\n".join(line for line in head.splitlines() if re.match(r"\s*(depends on|select)\b", line))
             if re.search(r"\bDEBUG_FS\b", depends):
                 return "debug-only"
             if re.search(r"!X86\b", depends):
@@ -1701,14 +1543,12 @@ class SourceResolver:
         ids = set()
         depth = 0
         capture = None
-        chunk = []
+        chunk: list[str] = []
         for line in text.splitlines():
             stripped = line.strip()
             if stripped.startswith("#if"):
                 depth += 1
-                if capture is None and re.fullmatch(
-                    r"#ifdef CONFIG_X86_AMD_PLATFORM_DEVICE", stripped
-                ):
+                if capture is None and re.fullmatch(r"#ifdef CONFIG_X86_AMD_PLATFORM_DEVICE", stripped):
                     capture = depth
                     chunk = []
                 continue
@@ -1732,30 +1572,22 @@ class SourceResolver:
         queries = []
         for modalias in modaliases:
             if modalias.startswith("pci:"):
-                match = re.fullmatch(
-                    r"pci:v([0-9A-Fa-f]{8})d([0-9A-Fa-f]{8}).*", modalias
-                )
+                match = re.fullmatch(r"pci:v([0-9A-Fa-f]{8})d([0-9A-Fa-f]{8}).*", modalias)
                 if not match:
                     continue
                 vendor, device = int(match.group(1), 16), int(match.group(2), 16)
-                pattern = re.compile(
-                    rf"0x{vendor:04x}\s*,\s*0x{device:04x}\b", re.IGNORECASE
-                )
+                pattern = re.compile(rf"0x{vendor:04x}\s*,\s*0x{device:04x}\b", re.IGNORECASE)
                 queries.append((modalias, "pci", pattern, False))
             elif modalias.startswith("usb:"):
-                match = re.fullmatch(
-                    r"usb:v([0-9A-Fa-f]{4})p([0-9A-Fa-f]{4}).*", modalias
-                )
+                match = re.fullmatch(r"usb:v([0-9A-Fa-f]{4})p([0-9A-Fa-f]{4}).*", modalias)
                 if not match:
                     continue
                 vendor, product = int(match.group(1), 16), int(match.group(2), 16)
-                pattern = re.compile(
-                    rf"0x{vendor:04x}\s*,\s*0x{product:04x}\b", re.IGNORECASE
-                )
+                pattern = re.compile(rf"0x{vendor:04x}\s*,\s*0x{product:04x}\b", re.IGNORECASE)
                 interface = re.search(r"ic([0-9A-Fa-f]{2})", modalias)
                 billboard = bool(interface and int(interface.group(1), 16) == 0x11)
                 queries.append((modalias, "usb", pattern, billboard))
-        found = {modalias: set() for modalias, *_rest in queries}
+        found: dict[str, set[str]] = {modalias: set() for modalias, *_rest in queries}
         saw = {modalias: False for modalias, *_rest in queries}
         if queries:
             for top in ("drivers", "sound"):
@@ -1780,11 +1612,7 @@ class SourceResolver:
                         if kind == "usb" and not has_usb:
                             continue
                         hit = pattern.search(text) is not None
-                        if (
-                            kind == "usb"
-                            and billboard
-                            and "USB_CLASS_BILLBOARD" in text
-                        ):
+                        if kind == "usb" and billboard and "USB_CLASS_BILLBOARD" in text:
                             hit = True
                         if not hit:
                             continue
@@ -1818,27 +1646,21 @@ class SourceResolver:
             kind, _, rest = modalias.partition(":")
             if kind == "acpi":
                 for part in rest.split(":"):
-                    if (
-                        part
-                        and part not in STRUCTURAL_ACPI_IDS
-                        and re.fullmatch(r"[A-Za-z0-9_]{4,16}", part)
-                    ):
+                    if part and part not in STRUCTURAL_ACPI_IDS and re.fullmatch(r"[A-Za-z0-9_]{4,16}", part):
                         exact[f'"{part}"'].add(modalias)
             elif kind in {"i2c", "platform"}:
                 exact[f'"{rest}"'].add(modalias)
             elif kind == "wmi":
                 folded[f'"{rest.lower()}"'].add(modalias)
             else:
-                match = re.fullmatch(
-                    r"pci:v[0-9A-Fa-f]{8}d([0-9A-Fa-f]{8}).*", modalias
-                ) or re.fullmatch(r"usb:v[0-9A-Fa-f]{4}p([0-9A-Fa-f]{4}).*", modalias)
+                match = re.fullmatch(r"pci:v[0-9A-Fa-f]{8}d([0-9A-Fa-f]{8}).*", modalias) or re.fullmatch(
+                    r"usb:v[0-9A-Fa-f]{4}p([0-9A-Fa-f]{4}).*", modalias
+                )
                 if match:
                     numbers[f"0x{int(match.group(1), 16):04x}"].add(modalias)
         searches = []
         if exact:
-            searches.append(
-                (["-F", *(arg for needle in exact for arg in ("-e", needle))], exact)
-            )
+            searches.append((["-F", *(arg for needle in exact for arg in ("-e", needle))], exact))
         if folded:
             searches.append(
                 (
@@ -1849,12 +1671,8 @@ class SourceResolver:
         if numbers:
             alternatives = "|".join(number[2:] for number in numbers)
             searches.append((["-i", "-E", "-e", rf"\b0x({alternatives})\b"], numbers))
-        dirs = [
-            name
-            for name in ("arch", "drivers", "include", "net", "sound")
-            if (self.root / name).is_dir()
-        ]
-        found = set()
+        dirs = [name for name in ("arch", "drivers", "include", "net", "sound") if (self.root / name).is_dir()]
+        found: set[str] = set()
         if not dirs:
             return found
         for args, needles in searches:
@@ -1880,9 +1698,7 @@ class SourceResolver:
             except OSError:
                 result = None
             if result is None or result.returncode not in (0, 1):
-                found.update(
-                    modalias for owners in needles.values() for modalias in owners
-                )
+                found.update(modalias for owners in needles.values() for modalias in owners)
                 continue
             lower = needles is not exact
             for hit in set(result.stdout.splitlines()):
@@ -1909,18 +1725,14 @@ def _serial_driver_names_pci_id(kernel_srcdir, device_id):
     try:
         ids = (root / "include/linux/pci_ids.h").read_text(errors="replace")
         sources = [
-            path
-            for path in serial.rglob("*")
-            if path.suffix in (".c", ".h") and not path.name.endswith(".mod.c")
+            path for path in serial.rglob("*") if path.suffix in (".c", ".h") and not path.name.endswith(".mod.c")
         ]
     except OSError:
         return None
     if not sources:
         return None
     number = rf"0x0*{device_id:x}\b"
-    names = re.findall(
-        rf"^#define[ \t]+(\w+)[ \t]+{number}", ids, re.MULTILINE | re.IGNORECASE
-    )
+    names = re.findall(rf"^#define[ \t]+(\w+)[ \t]+{number}", ids, re.MULTILINE | re.IGNORECASE)
     alternatives = [number] + [rf"{name}\b" for name in names]
     pattern = re.compile(rf"\b(?:{'|'.join(alternatives)})", re.IGNORECASE)
     try:
@@ -1938,11 +1750,7 @@ def serial_ports(host, kernel_srcdir):
             key, _, value = arg.partition("=")
             if key in {"earlycon", "earlyprintk", "kgdboc", "kgdboc_earlycon"}:
                 return "on", f"kernel command line: {arg}"
-            if (
-                key == "console"
-                and value
-                and not re.fullmatch(r"tty\d+(?:,.*)?|null", value)
-            ):
+            if key == "console" and value and not re.fullmatch(r"tty\d+(?:,.*)?|null", value):
                 return "on", f"kernel command line: {arg}"
         if not consoles:
             return "unknown", "active console inventory unavailable"
@@ -1961,10 +1769,7 @@ def serial_ports(host, kernel_srcdir):
             if re.fullmatch(r"tty\d+|tty|console|ptmx|ttynull|tty(?:USB|ACM)\d+", name):
                 continue
             # 8250 registers empty slots too; PORT_UNKNOWN (0) is not a UART.
-            if (
-                re.fullmatch(r"ttyS\d+", name)
-                and host.read(f"/sys/class/tty/{name}/type") == "0"
-            ):
+            if re.fullmatch(r"ttyS\d+", name) and host.read(f"/sys/class/tty/{name}/type") == "0":
                 continue
             return "on", f"registered non-USB tty: {name}"
         serial = host.read("/proc/tty/driver/serial")
@@ -1980,26 +1785,19 @@ def serial_ports(host, kernel_srcdir):
             return "unknown", "native UART pruning requires an ACPI platform"
         cpuinfo = host.path("/proc/cpuinfo").read_text()
         identity = " ".join(
-            host.path(f"/sys/class/dmi/id/{name}").read_text()
-            for name in ("sys_vendor", "product_name")
+            host.path(f"/sys/class/dmi/id/{name}").read_text() for name in ("sys_vendor", "product_name")
         )
         if (
             not cpuinfo.strip()
             or not identity.strip()
             or re.search(r"\bhypervisor\b", cpuinfo)
-            or re.search(
-                r"QEMU|KVM|VMware|Virtual|Xen|Bochs|bhyve", identity, re.IGNORECASE
-            )
+            or re.search(r"QEMU|KVM|VMware|Virtual|Xen|Bochs|bhyve", identity, re.IGNORECASE)
             or host.read("/sys/hypervisor/type")
         ):
             return "unknown", "virtual machine or incomplete platform identity"
 
         for device in host.path("/sys/bus/pci/devices").iterdir():
-            pci_class = (
-                host.path(f"/sys/bus/pci/devices/{device.name}/class")
-                .read_text()
-                .strip()
-            )
+            pci_class = host.path(f"/sys/bus/pci/devices/{device.name}/class").read_text().strip()
             if not re.fullmatch(r"0x[0-9a-fA-F]{6}", pci_class):
                 return "unknown", "incomplete PCI class inventory"
             base, subclass = int(pci_class[2:4], 16), int(pci_class[4:6], 16)
@@ -2010,11 +1808,7 @@ def serial_ports(host, kernel_srcdir):
             # a serial driver lists their device id.
             if subclass in (0x00, 0x02, 0x03):
                 return "on", f"PCI serial controller: {device.name}"
-            device_id = (
-                host.path(f"/sys/bus/pci/devices/{device.name}/device")
-                .read_text()
-                .strip()
-            )
+            device_id = host.path(f"/sys/bus/pci/devices/{device.name}/device").read_text().strip()
             if not re.fullmatch(r"0x[0-9a-fA-F]{4}", device_id):
                 return "unknown", "incomplete PCI device inventory"
             named = _serial_driver_names_pci_id(kernel_srcdir, int(device_id, 16))
@@ -2029,17 +1823,11 @@ def serial_ports(host, kernel_srcdir):
         # Use the target kernel's identifiers, including unbound PNP/ACPI UARTs.
         # Looking only at loaded modules would miss hardware disabled in .config.
         sources = list((Path(kernel_srcdir) / "drivers/tty/serial").rglob("*.c"))
-        ids = {
-            identifier
-            for source in sources
-            for identifier in re.findall(r'"([A-Z0-9]{7,8})"', source.read_text())
-        }
+        ids = {identifier for source in sources for identifier in re.findall(r'"([A-Z0-9]{7,8})"', source.read_text())}
         if not {"PNP0500", "PNP0501"} <= ids:
             return "unknown", "target UART source identifiers unavailable"
         for device in host.path("/sys/bus/pnp/devices").iterdir():
-            identifiers = (
-                host.path(f"/sys/bus/pnp/devices/{device.name}/id").read_text().split()
-            )
+            identifiers = host.path(f"/sys/bus/pnp/devices/{device.name}/id").read_text().split()
             if not identifiers:
                 return "unknown", "incomplete PNP inventory"
             if ids.intersection(identifiers):
@@ -2109,18 +1897,12 @@ def ipmi_ssif(host):
                 for d in entries.iterdir()
                 if d.name.startswith("38-")
             ]
-        interfaces = [
-            r[4] if len(r) >= 16 and r[0] == 38 and 16 <= r[1] <= len(r) else 0
-            for r in records
-        ]
+        interfaces = [r[4] if len(r) >= 16 and r[0] == 38 and 16 <= r[1] <= len(r) else 0 for r in records]
         if 4 in interfaces:
             return "on", "SMBIOS type 38 reports SSIF"
         if complete and interfaces and all(i in (1, 2, 3) for i in interfaces):
             devices = list(host.path("/sys/class/ipmi").iterdir())
-            if devices and all(
-                host.path(f"/sys/class/ipmi/{d.name}/device/driver").name == "ipmi_si"
-                for d in devices
-            ):
+            if devices and all(host.path(f"/sys/class/ipmi/{d.name}/device/driver").name == "ipmi_si" for d in devices):
                 return "off", "only system interfaces in SMBIOS and active ipmi_si"
     except (OSError, ValueError):
         return "unknown", "incomplete IPMI inventory"
@@ -2129,11 +1911,7 @@ def ipmi_ssif(host):
 
 def memory_ecc(host):
     """Return on/off/unknown; missing EDAC drivers never prove non-ECC RAM."""
-    controllers = [
-        name
-        for name in host.children("/sys/devices/system/edac/mc")
-        if re.fullmatch(r"mc\d+", name)
-    ]
+    controllers = [name for name in host.children("/sys/devices/system/edac/mc") if re.fullmatch(r"mc\d+", name)]
     for controller in controllers:
         directory = f"/sys/devices/system/edac/mc/{controller}"
         for device in host.children(directory):
@@ -2176,7 +1954,7 @@ def memory_ecc(host):
             devices.append(record)
 
     states = []
-    slots = defaultdict(int)
+    slots: defaultdict[int, int] = defaultdict(int)
     for device in devices:
         handle = int.from_bytes(device[4:6], "little")
         array = arrays.get(handle)
@@ -2268,11 +2046,7 @@ def acpi_gpio_connections(host):
     pins into ACPI events for a controller that is not identified here.
     """
     directory = "/sys/firmware/acpi/tables"
-    tables = [
-        f"{directory}/{name}"
-        for name in host.children(directory)
-        if re.fullmatch(r"DSDT|SSDT\d*", name)
-    ]
+    tables = [f"{directory}/{name}" for name in host.children(directory) if re.fullmatch(r"DSDT|SSDT\d*", name)]
     tables += [
         f"{directory}/dynamic/{name}"
         for name in host.children(f"{directory}/dynamic")
@@ -2297,20 +2071,13 @@ def acpi_gpio_connections(host):
                 continue
             length = int.from_bytes(data[start + 1 : start + 3], "little")
             end = start + 3 + length
-            if (
-                length < 20
-                or end > len(data)
-                or data[start + 3] != 1
-                or data[start + 4] > 1
-            ):
+            if length < 20 or end > len(data) or data[start + 3] != 1 or data[start + 4] > 1:
                 continue
             offset = int.from_bytes(data[start + 17 : start + 19], "little")
             if not 23 <= offset < 3 + length:
                 continue
             source = data[start + offset : end].split(b"\0", 1)[0]
-            if re.fullmatch(
-                rb"[\\^]*[A-Z_][A-Z0-9_]{0,3}(?:\.[A-Z_][A-Z0-9_]{0,3})*", source
-            ):
+            if re.fullmatch(rb"[\\^]*[A-Z_][A-Z0-9_]{0,3}(?:\.[A-Z_][A-Z0-9_]{0,3})*", source):
                 names.add(_acpi_name_segment(source.decode()))
     return names
 
@@ -2322,18 +2089,14 @@ def _acpi_name_segment(path):
 
 def _acpi_physical_node_bound(host, path):
     for child in host.children(path):
-        if (
-            child == "physical_node" or child.startswith("physical_node")
-        ) and host.link_name(f"{path}/{child}/driver"):
+        if (child == "physical_node" or child.startswith("physical_node")) and host.link_name(f"{path}/{child}/driver"):
             return True
     return False
 
 
 def host_is_x86(host):
     cpuinfo = host.read("/proc/cpuinfo")
-    if re.search(
-        r"vendor_id\s*:\s*(GenuineIntel|AuthenticAMD|HygonGenuine)\b", cpuinfo
-    ):
+    if re.search(r"vendor_id\s*:\s*(GenuineIntel|AuthenticAMD|HygonGenuine)\b", cpuinfo):
         return True
     if host.root == Path("/"):
         return os.uname().machine in {"x86_64", "i386", "i686", "x86"}
@@ -2344,19 +2107,13 @@ def _firmware_id_searched(modalias):
     """True when match_modalias looked for this ACPI, I2C or WMI id."""
     if modalias.startswith("acpi:"):
         return any(
-            part
-            and part not in STRUCTURAL_ACPI_IDS
-            and re.fullmatch(r"[A-Za-z0-9_]{4,16}", part)
+            part and part not in STRUCTURAL_ACPI_IDS and re.fullmatch(r"[A-Za-z0-9_]{4,16}", part)
             for part in modalias[5:].split(":")
         )
     if modalias.startswith("i2c:"):
         return bool(re.fullmatch(r"[A-Za-z0-9_.-]{2,32}", modalias[4:]))
     if modalias.startswith("wmi:"):
-        return bool(
-            re.fullmatch(
-                r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}", modalias[4:]
-            )
-        )
+        return bool(re.fullmatch(r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}", modalias[4:]))
     return False
 
 
@@ -2436,9 +2193,7 @@ def discover(host, kernel_srcdir=None):
             return False
         # Records the GUID's sources also when the module came from modules.alias.
         source_resolver.match_modalias(modalias)
-        table = source_resolver.wmi_dmi_rejection(
-            module.replace("-", "_"), dmi_identity
-        )
+        table = source_resolver.wmi_dmi_rejection(module.replace("-", "_"), dmi_identity)
         if table:
             add(
                 "notice",
@@ -2447,7 +2202,7 @@ def discover(host, kernel_srcdir=None):
             )
         return bool(table)
 
-    gpio_connections = []
+    gpio_connections: list[set[str] | None] = []
 
     def gpio_unconnected(path, module, modalias):
         """Report an unbound ACPI GPIO/pin controller that no firmware device uses.
@@ -2455,19 +2210,13 @@ def discover(host, kernel_srcdir=None):
         Its pins serve the devices whose resources name it; with none of them
         and no _AEI events, the driver would only register an unused chip.
         """
-        if not modalias.startswith("acpi:") or not module.startswith(
-            ("gpio_", "pinctrl_")
-        ):
+        if not modalias.startswith("acpi:") or not module.startswith(("gpio_", "pinctrl_")):
             return False
         if not gpio_connections:
             gpio_connections.append(acpi_gpio_connections(host))
         acpi_path = host.read(path + "/path") or host.read(path + "/firmware_node/path")
         connected = gpio_connections[0]
-        if (
-            connected is None
-            or not acpi_path
-            or _acpi_name_segment(acpi_path) in connected
-        ):
+        if connected is None or not acpi_path or _acpi_name_segment(acpi_path) in connected:
             return False
         add(
             "notice",
@@ -2503,10 +2252,7 @@ def discover(host, kernel_srcdir=None):
         for path, subsystems in resolved.items()
         if "block" in subsystems
         or ("scsi" in subsystems and host.read(path + "/type").isdigit())
-        or (
-            "ata_device" in subsystems
-            and host.read(path + "/class") in {"ata", "atapi", "pmp", "semb", "zac"}
-        )
+        or ("ata_device" in subsystems and host.read(path + "/class") in {"ata", "atapi", "pmp", "semb", "zac"})
     }
     ahci_without_devices = {
         path
@@ -2518,10 +2264,7 @@ def discover(host, kernel_srcdir=None):
     for path, subsystems in sorted(resolved.items()):
         if "acpi" in subsystems and host.read(path + "/status") == "0":
             continue
-        if any(
-            path == controller or path.startswith(controller + "/")
-            for controller in ahci_without_devices
-        ):
+        if any(path == controller or path.startswith(controller + "/") for controller in ahci_without_devices):
             if path in ahci_without_devices:
                 symbols(BUS_PARENTS["pci"], path)
                 if host.children(path + "/msi_irqs"):
@@ -2577,28 +2320,14 @@ def discover(host, kernel_srcdir=None):
                 if interface_subclass == "02":
                     modsymbols(("USB_ACM",), f"{path} usb class=02/02 (CDC ACM)")
                 elif interface_subclass == "06":
-                    symbols(
-                        ("NET", "NETDEVICES", "USB_NET_DRIVERS", "USB_USBNET"), path
-                    )
-                    modsymbols(
-                        ("USB_NET_CDCETHER",), f"{path} usb class=02/06 (CDC Ethernet)"
-                    )
+                    symbols(("NET", "NETDEVICES", "USB_NET_DRIVERS", "USB_USBNET"), path)
+                    modsymbols(("USB_NET_CDCETHER",), f"{path} usb class=02/06 (CDC Ethernet)")
                 elif interface_subclass == "0d":
-                    symbols(
-                        ("NET", "NETDEVICES", "USB_NET_DRIVERS", "USB_USBNET"), path
-                    )
-                    modsymbols(
-                        ("USB_NET_CDC_NCM",), f"{path} usb class=02/0d (CDC NCM)"
-                    )
-            elif (
-                interface_class == "e0"
-                and interface_subclass == "01"
-                and interface_proto == "01"
-            ):
+                    symbols(("NET", "NETDEVICES", "USB_NET_DRIVERS", "USB_USBNET"), path)
+                    modsymbols(("USB_NET_CDC_NCM",), f"{path} usb class=02/0d (CDC NCM)")
+            elif interface_class == "e0" and interface_subclass == "01" and interface_proto == "01":
                 symbols(("NET", "BT"), path)
-                modsymbols(
-                    ("BT_HCIBTUSB",), f"{path} usb class=e0/01/01 (Bluetooth HCI)"
-                )
+                modsymbols(("BT_HCIBTUSB",), f"{path} usb class=e0/01/01 (Bluetooth HCI)")
         if "scsi" in subsystems:
             scsi_type = host.read(path + "/type")
             symbols(
@@ -2622,13 +2351,7 @@ def discover(host, kernel_srcdir=None):
                 else:
                     add("notice", "unknown-raid-level", f"{path}: {level}")
             if host.children(path + "/dm"):
-                layer = (
-                    "crypt"
-                    if uuid.startswith("CRYPT-")
-                    else "lvm"
-                    if uuid.startswith("LVM-")
-                    else "dm"
-                )
+                layer = "crypt" if uuid.startswith("CRYPT-") else "lvm" if uuid.startswith("LVM-") else "dm"
                 symbols(("MD", *ROOT_LAYER_KCONFIG[layer]), path)
                 if uuid.startswith("mpath-"):
                     modsymbols(("DM_MULTIPATH",), f"{path} dm/uuid=mpath")
@@ -2636,9 +2359,7 @@ def discover(host, kernel_srcdir=None):
                     modsymbols(("DM_INTEGRITY",), f"{path} dm/uuid=INTEGRITY")
                 elif uuid.startswith("LVM-"):
                     if uuid.endswith(("-tpool", "-tdata", "-tmeta")):
-                        modsymbols(
-                            ("DM_THIN_PROVISIONING",), f"{path} dm/uuid=LVM thin"
-                        )
+                        modsymbols(("DM_THIN_PROVISIONING",), f"{path} dm/uuid=LVM thin")
                     elif uuid.endswith(("-cpool", "-cdata", "-cmeta")):
                         modsymbols(("DM_CACHE",), f"{path} dm/uuid=LVM cache")
                     elif uuid.endswith(("-cow", "-real")):
@@ -2668,9 +2389,7 @@ def discover(host, kernel_srcdir=None):
                     modsymbols(("INTEL_RAPL",), f"{path} powercap=intel-rapl")
             elif re.fullmatch(r"intel-rapl-mmio:\d+", pc_name):
                 symbols(("POWERCAP", "THERMAL"), path)
-                modsymbols(
-                    ("PROC_THERMAL_MMIO_RAPL",), f"{path} powercap=intel-rapl-mmio"
-                )
+                modsymbols(("PROC_THERMAL_MMIO_RAPL",), f"{path} powercap=intel-rapl-mmio")
 
         module = host.link_name(path + "/driver/module")
         driver = host.link_name(path + "/driver")
@@ -2711,18 +2430,9 @@ def discover(host, kernel_srcdir=None):
                 modalias = f"mdio:{int(phy_id, 16):032b}"
         if handled:
             continue
-        if (
-            "acpi" in subsystems
-            and not driver
-            and not module
-            and _acpi_physical_node_bound(host, path)
-        ):
+        if "acpi" in subsystems and not driver and not module and _acpi_physical_node_bound(host, path):
             continue
-        if (
-            not driver
-            and modalias.startswith("wmi:")
-            and modalias[4:].upper() in FIRMWARE_DATA_WMI_GUIDS
-        ):
+        if not driver and modalias.startswith("wmi:") and modalias[4:].upper() in FIRMWARE_DATA_WMI_GUIDS:
             add(
                 "notice",
                 "firmware-data",
@@ -2777,9 +2487,7 @@ def discover(host, kernel_srcdir=None):
                         platform_matches = source_resolver.match_platform(platform_name)
                         if len(platform_matches) == 1:
                             platform_module, platform_source = platform_matches[0]
-                            block = source_resolver.autoload_block(
-                                platform_source, platform_module
-                            )
+                            block = source_resolver.autoload_block(platform_source, platform_module)
                             evidence = f"{path} (kernel source match for {modalias})"
                             if block == "debug-only":
                                 add(
@@ -2817,18 +2525,16 @@ def discover(host, kernel_srcdir=None):
                 if source_resolver:
                     src_matches = source_resolver.match_modalias(modalias)
                     if len(src_matches) == 1:
-                        if dmi_gated(
+                        if dmi_gated(path, src_matches[0], modalias) or gpio_unconnected(
                             path, src_matches[0], modalias
-                        ) or gpio_unconnected(path, src_matches[0], modalias):
+                        ):
                             continue
                         emit_module(
                             src_matches[0],
                             f"{path} (kernel source match for {modalias})",
                         )
                         if modalias.startswith("acpi:"):
-                            hid = next(
-                                (part for part in modalias[5:].split(":") if part), ""
-                            )
+                            hid = next((part for part in modalias[5:].split(":") if part), "")
                             if hid in source_resolver.apd_x86_ids():
                                 symbols(
                                     ("X86_AMD_PLATFORM_DEVICE",),
@@ -2857,20 +2563,15 @@ def discover(host, kernel_srcdir=None):
                     seen_unresolved.add(modalias)
                     add("notice", "unresolved-alias", f"{path}: {modalias}")
         if module:
-            if not driver and (
-                dmi_gated(path, module, modalias)
-                or gpio_unconnected(path, module, modalias)
-            ):
+            if not driver and (dmi_gated(path, module, modalias) or gpio_unconnected(path, module, modalias)):
                 continue
             emit_module(module, f"{path} ({'bound driver' if driver else 'modalias'})")
 
     if source_resolver and pending_bus:
-        first_path = {}
+        first_path: dict[str, str] = {}
         for path, modalias in pending_bus:
             first_path.setdefault(modalias, path)
-        for modalias, (status, modules) in source_resolver.match_bus_ids(
-            first_path
-        ).items():
+        for modalias, (status, modules) in source_resolver.match_bus_ids(first_path).items():
             path = first_path[modalias]
             if status == "matched" and len(modules) == 1:
                 emit_module(modules[0], f"{path} (kernel source match for {modalias})")
@@ -2903,13 +2604,11 @@ def discover(host, kernel_srcdir=None):
                         f"/sys/class/dmi/id/board_name={board_name} -> {' '.join(dmi_matches)}",
                     )
 
-    if unsupported:
+    if source_resolver and unsupported:
         # The tables above only cover some directories and literal id forms;
         # an id that appears anywhere else (a header macro, an enum, a driver
         # outside those directories) may still be driven.
-        mentioned = source_resolver.mentioned_ids(
-            modalias for _, modalias in unsupported
-        )
+        mentioned = source_resolver.mentioned_ids(modalias for _, modalias in unsupported)
         for path, modalias in unsupported:
             if modalias in mentioned:
                 add(
@@ -2930,9 +2629,7 @@ def discover(host, kernel_srcdir=None):
 
 # Kconfig parsing and read-only audit
 
-LABEL = re.compile(
-    r"\b(?:legacy|deprecated|obsolete|dangerous|unsafe|unmaintained)\b", re.IGNORECASE
-)
+LABEL = re.compile(r"\b(?:legacy|deprecated|obsolete|dangerous|unsafe|unmaintained)\b", re.IGNORECASE)
 HELP = re.compile(
     r"\b(?:deprecated|obsolete|unmaintained|dangerous|unsafe)\b"
     r"|will\s+be\s+removed|not\s+(?:for\s+use\s+in|suitable\s+for|in)\s+production"
@@ -2943,9 +2640,7 @@ HELP = re.compile(
 )
 QUOTED = re.compile(r"""^(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')(.*)$""", re.DOTALL)
 CONFIG = re.compile(r"(?:config|menuconfig)\s+([A-Za-z0-9_]+)\b")
-BOUNDARY = re.compile(
-    r"(?:menu|endmenu|choice|endchoice|source|rsource|osource|orsource|if|endif|comment)\b"
-)
+BOUNDARY = re.compile(r"(?:menu|endmenu|choice|endchoice|source|rsource|osource|orsource|if|endif|comment)\b")
 
 
 def prompt(text):
@@ -2995,9 +2690,9 @@ def kconfig_files(root, arch):
 
 
 def blocks(path):
-    current = None
+    current: dict[str, Any] | None = None
     menus = []
-    conditions = []
+    conditions: list[str | None] = []
     last_menu = None
     in_help = False
     help_indent = -1
@@ -3036,11 +2731,7 @@ def blocks(path):
         elif keyword == "endmenu" and menus:
             menus.pop()
         elif keyword == "if":
-            conditions.append(
-                last_menu[1]
-                if last_menu and last_menu[0] in re.findall(r"\w+", text)
-                else None
-            )
+            conditions.append(last_menu[1] if last_menu and last_menu[0] in re.findall(r"\w+", text) else None)
         elif keyword == "endif" and conditions:
             conditions.pop()
         if match:
@@ -3055,9 +2746,7 @@ def blocks(path):
             }
         if current and text and not text.startswith("#"):
             current["properties"].append((start_line, text))
-            kind = re.match(
-                r"(bool|tristate|def_bool|def_tristate|int|hex|string)\b(.*)", text
-            )
+            kind = re.match(r"(bool|tristate|def_bool|def_tristate|int|hex|string)\b(.*)", text)
             if kind:
                 current["type"] = kind[1].removeprefix("def_")
                 label = None if kind[1].startswith("def_") else prompt(kind[2])
@@ -3080,14 +2769,7 @@ def config_values(path):
 
 def parse_config(text):
     values = dict(re.findall(r"^CONFIG_([A-Za-z0-9_]+)=(.*)$", text, re.MULTILINE))
-    values.update(
-        {
-            sym: "n"
-            for sym in re.findall(
-                r"^# CONFIG_([A-Za-z0-9_]+) is not set$", text, re.MULTILINE
-            )
-        }
-    )
+    values.update(dict.fromkeys(re.findall(r"^# CONFIG_([A-Za-z0-9_]+) is not set$", text, re.MULTILINE), "n"))
     return values
 
 
@@ -3101,9 +2783,7 @@ def audit(root, config=None, arch=None):
         for block in blocks(path):
             evidence = []
             for number, text in block["properties"]:
-                if re.match(r"depends\s+on\b", text) and re.search(
-                    r"\bBROKEN\b", text.split("#", 1)[0]
-                ):
+                if re.match(r"depends\s+on\b", text) and re.search(r"\bBROKEN\b", text.split("#", 1)[0]):
                     evidence.append(
                         {
                             "category": "conditional-broken-reference",
@@ -3114,9 +2794,7 @@ def audit(root, config=None, arch=None):
                 if re.match(r"(?:bool|tristate|prompt)\s", text):
                     label = prompt(text.split(maxsplit=1)[1])
                     if label and LABEL.search(label):
-                        evidence.append(
-                            {"category": "prompt-label", "line": number, "text": label}
-                        )
+                        evidence.append({"category": "prompt-label", "line": number, "text": label})
             # Search joined help as warnings can wrap across several lines.
             help_text = "\n".join(text for _, text in block["help"])
             reported_lines = set()
@@ -3127,13 +2805,8 @@ def audit(root, config=None, arch=None):
                 reported_lines.add(index)
                 end_index = help_text[: match.end()].count("\n")
                 number = block["help"][index][0]
-                snippet = " ".join(
-                    text.strip()
-                    for _, text in block["help"][max(0, index - 1) : end_index + 2]
-                )
-                evidence.append(
-                    {"category": "help-reference", "line": number, "text": snippet}
-                )
+                snippet = " ".join(text.strip() for _, text in block["help"][max(0, index - 1) : end_index + 2])
+                evidence.append({"category": "help-reference", "line": number, "text": snippet})
             if evidence:
                 entries.append(
                     {
@@ -3142,9 +2815,7 @@ def audit(root, config=None, arch=None):
                         "prompt": block["prompt"],
                         "file": str(path.relative_to(root)),
                         "line": block["line"],
-                        "value": values.get(
-                            block["symbol"], "absent" if config else "unknown"
-                        ),
+                        "value": values.get(block["symbol"], "absent" if config else "unknown"),
                         "evidence": evidence,
                         "disposition": "review-context",
                     }
@@ -3180,18 +2851,12 @@ def run_audit(root, config):
     print(f"Kconfig audit: {root} (arch={report['arch']}, {report['files']} files)")
     print(report["scope"])
     print(f"Configuration: {config or 'not supplied; activation unknown'}")
-    print(
-        "Help may describe a replacement or mitigation; BROKEN may apply only to other configurations."
-    )
+    print("Help may describe a replacement or mitigation; BROKEN may apply only to other configurations.")
     print(f"References to review: {len(report['entries'])}")
     for entry in report["entries"]:
-        print(
-            f"\nCONFIG_{entry['symbol']}={entry['value']} [{entry['type']}] — {entry['prompt'] or '(no prompt)'}"
-        )
+        print(f"\nCONFIG_{entry['symbol']}={entry['value']} [{entry['type']}] — {entry['prompt'] or '(no prompt)'}")
         for item in entry["evidence"]:
-            print(
-                f"  {entry['file']}:{item['line']} [{item['category']}] {item['text']}"
-            )
+            print(f"  {entry['file']}:{item['line']} [{item['category']}] {item['text']}")
 
 
 USAGE = """Usage:
@@ -3545,10 +3210,7 @@ def default_tree():
     if not (cwd / "Kconfig").is_file():
 
         def key(path):
-            return [
-                int(part) if part.isdigit() else part
-                for part in re.split(r"(\d+)", path.name)
-            ]
+            return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", path.name)]
 
         candidates = [p for p in cwd.glob("linux-*") if p.is_dir()]
         latest = max(candidates, key=key, default=cwd)
@@ -3565,9 +3227,7 @@ def parse_arguments(argv):
 
     def assign(name, value):
         if name == "ALL_OPTIMIZATIONS":
-            raise ValueError(
-                "ALL_OPTIMIZATIONS does not accept values. Use --all-optimizations without true/false."
-            )
+            raise ValueError("ALL_OPTIMIZATIONS does not accept values. Use --all-optimizations without true/false.")
         if name not in DEFAULTS:
             raise ValueError(f"Unknown setting: {name}")
         if DEFAULTS[name] is False:
@@ -3594,9 +3254,7 @@ def parse_arguments(argv):
                 raise ValueError(f"Invalid option: {arg}")
             if flag == "all-optimizations":
                 if eq:
-                    raise ValueError(
-                        "--all-optimizations is a flag and does not accept true/false values"
-                    )
+                    raise ValueError("--all-optimizations is a flag and does not accept true/false values")
                 options.update(PRESET)
                 continue
             name = flag.replace("-", "_").upper()
@@ -3631,9 +3289,7 @@ def validate_options(o):
     ):
         if getattr(o, name).lower() in ("off", "0", ""):
             setattr(o, name, "none")
-    o.HOST_TYPE = {"kvm": "qemu", "native": "baremetal"}.get(
-        o.HOST_TYPE.lower(), o.HOST_TYPE
-    )
+    o.HOST_TYPE = {"kvm": "qemu", "native": "baremetal"}.get(o.HOST_TYPE.lower(), o.HOST_TYPE)
     for name, choices in CHOICES.items():
         value = getattr(o, name).lower()
         if not value and name in (
@@ -3647,9 +3303,7 @@ def validate_options(o):
         ):
             value = DEFAULTS[name]
         if value not in choices.split():
-            raise ValueError(
-                f"Invalid {name}: {value} (use {', '.join(choices.split())})"
-            )
+            raise ValueError(f"Invalid {name}: {value} (use {', '.join(choices.split())})")
         setattr(o, name, value)
     for name, aliases in {
         "UEFI_SUPPORT": {"uefi"},
@@ -3671,34 +3325,22 @@ def validate_options(o):
     if o.NR_CPUS in ("off", "keep", ""):
         o.NR_CPUS = "none"
     if not re.fullmatch("none|auto|[1-9][0-9]*", o.NR_CPUS):
-        raise ValueError(
-            f"Invalid NR_CPUS: {o.NR_CPUS} (use none, auto, or a positive integer)"
-        )
-    apps = dict.fromkeys(
-        o.APPLICATIONS.lower().replace("_", "-").replace(",", " ").split()
-    )
+        raise ValueError(f"Invalid NR_CPUS: {o.NR_CPUS} (use none, auto, or a positive integer)")
+    apps = dict.fromkeys(o.APPLICATIONS.lower().replace("_", "-").replace(",", " ").split())
     disabled = {"none", "off", "0"}
     for app in apps:
         if app not in APPLICATIONS and app not in disabled:
-            raise ValueError(
-                f"Invalid APPLICATIONS entry: {app}\nUse: {', '.join(APPLICATIONS)}"
-            )
+            raise ValueError(f"Invalid APPLICATIONS entry: {app}\nUse: {', '.join(APPLICATIONS)}")
     if apps.keys() & disabled and apps.keys() - disabled:
-        raise ValueError(
-            "Invalid APPLICATIONS: cannot combine 'none' with app profiles"
-        )
+        raise ValueError("Invalid APPLICATIONS: cannot combine 'none' with app profiles")
     o.APPLICATIONS = [a for a in apps if a not in disabled]
     o.STRICT |= o.VALIDATION_MODE == "strict"
     for name in ("ZSWAP", "ZRAM"):
         compressor = getattr(o, name + "_COMPRESSOR")
         if getattr(o, name) == "off" and compressor != "keep":
-            raise ValueError(
-                f"{name}=off conflicts with {name}_COMPRESSOR={compressor}"
-            )
+            raise ValueError(f"{name}=off conflicts with {name}_COMPRESSOR={compressor}")
     o.preempt = o.PREEMPT_MODE if o.PREEMPTION == "keep" else o.PREEMPTION
-    balancing = (
-        o.NUMA_BALANCING_MODE if o.NUMA_BALANCING == "keep" else o.NUMA_BALANCING
-    )
+    balancing = o.NUMA_BALANCING_MODE if o.NUMA_BALANCING == "keep" else o.NUMA_BALANCING
     if o.preempt == "rt":
         if o.THP not in ("keep", "off"):
             raise ValueError(f"PREEMPTION=rt conflicts with THP={o.THP}")
@@ -3774,9 +3416,7 @@ def show_changes(before, after):
 
 def commit_config(original, work, baseline):
     if original.read_bytes() != baseline:
-        raise ValueError(
-            "Original config changed during execution; refusing to overwrite it"
-        )
+        raise ValueError("Original config changed during execution; refusing to overwrite it")
     if work.read_bytes() == baseline:
         print("No changes.")
         return
@@ -3793,9 +3433,7 @@ def commit_config(original, work, baseline):
         shutil.copymode(original, path)
     shutil.copystat(original, backup.name)
     if original.read_bytes() != baseline:
-        raise ValueError(
-            "Original config changed during execution; refusing to overwrite it"
-        )
+        raise ValueError("Original config changed during execution; refusing to overwrite it")
     work.replace(original)
     print(
         f"Backup: {backup.name}\nDone. Review changes with:\n  diff -u {shlex.quote(backup.name)} {shlex.quote(str(original))}"
@@ -4110,19 +3748,13 @@ class KernelConfig:
         self.supplied = supplied
         self.host = Host(os.getenv("KC_HOST_ROOT") or "/")
         self.arch = source_arch(os.getenv("ARCH") or platform.machine())
-        self.native = not os.getenv("CROSS_COMPILE") and self.arch == source_arch(
-            platform.machine()
-        )
+        self.native = not os.getenv("CROSS_COMPILE") and self.arch == source_arch(platform.machine())
         self.types = {}
         self.prompts = defaultdict(list)
         self.depends = defaultdict(list)
         self.selectors = defaultdict(list)
         self.prune_groups = defaultdict(set)
-        self.patterns = {
-            name: rule
-            for name, rule in PRUNE_PATTERNS.items()
-            if getattr(options, "PRUNE_" + name)
-        }
+        self.patterns = {name: rule for name, rule in PRUNE_PATTERNS.items() if getattr(options, "PRUNE_" + name)}
         self.vendor_symbols = defaultdict(set)
         self.defined = set()
         self.requests = {}
@@ -4138,11 +3770,7 @@ class KernelConfig:
         # properties from the target architecture when changing the config.
         for path in kconfig_files(self.tree, "all"):
             rel = path.relative_to(self.tree)
-            if (
-                rel.parts[0] == "arch"
-                and len(rel.parts) > 2
-                and rel.parts[1] != self.arch
-            ):
+            if rel.parts[0] == "arch" and len(rel.parts) > 2 and rel.parts[1] != self.arch:
                 self.defined.update(
                     re.findall(
                         r"^\s*(?:menuconfig|config)\s+(\w+)",
@@ -4157,10 +3785,7 @@ class KernelConfig:
                 if block["type"]:
                     self.types[sym] = block["type"]
                 for _, prop in block["properties"]:
-                    if (
-                        prop.startswith(("select ", "select\t"))
-                        and len(prop.split()) > 1
-                    ):
+                    if prop.startswith(("select ", "select\t")) and len(prop.split()) > 1:
                         self.selectors[prop.split()[1]].append(sym)
                     elif prop.startswith("depends on "):
                         self.depends[sym].append(prop[11:].split("#")[0].strip())
@@ -4168,9 +3793,7 @@ class KernelConfig:
                         match = QUOTED.match(prop.split(maxsplit=1)[1])
                         if match:
                             guard = match[3].partition("#")[0].strip()
-                            self.prompts[sym].append(
-                                guard.removeprefix("if ").strip() or "y"
-                            )
+                            self.prompts[sym].append(guard.removeprefix("if ").strip() or "y")
                 self.classify(rel.as_posix(), block)
 
     def verify(self):
@@ -4181,11 +3804,7 @@ class KernelConfig:
                 continue
             hint = ""
             if wanted == "n":
-                active = [
-                    f"{s}={self.value(s)}"
-                    for s in self.selectors[sym]
-                    if self.value(s) != "n"
-                ]
+                active = [f"{s}={self.value(s)}" for s in self.selectors[sym] if self.value(s) != "n"]
                 if active:
                     hint = "; selected by: " + ", ".join(active)
             else:
@@ -4197,25 +3816,19 @@ class KernelConfig:
             failures.append(
                 f"Unmet request: CONFIG_{sym} requested={wanted} final={actual} (check Kconfig dependencies/choices{hint})"
             )
-        for sym in self.protected:
-            if self.before.get(sym, "n") != self.value(sym):
-                failures.append(
-                    f"Protected symbol changed: CONFIG_{sym} before={self.before.get(sym, '__absent__')} final={self.values.get(sym, '__absent__')}"
-                )
+        failures.extend(
+            f"Protected symbol changed: CONFIG_{sym} before={self.before.get(sym, '__absent__')} final={self.values.get(sym, '__absent__')}"
+            for sym in self.protected
+            if self.before.get(sym, "n") != self.value(sym)
+        )
         for issue in failures:
             warn(issue)
         if failures:
             if self.options.STRICT:
-                raise ValueError(
-                    f"Strict validation failed ({len(failures)} issues); original config was not modified"
-                )
-            warn(
-                f"Validation: {len(failures)} unmet requests/protected changes; use --strict to reject them."
-            )
+                raise ValueError(f"Strict validation failed ({len(failures)} issues); original config was not modified")
+            warn(f"Validation: {len(failures)} unmet requests/protected changes; use --strict to reject them.")
         else:
-            print(
-                f"==> Validation passed: {len(self.requests)} requested CONFIG values are effective"
-            )
+            print(f"==> Validation passed: {len(self.requests)} requested CONFIG values are effective")
 
     def inspect_initramfs(self):
         o = self.options
@@ -4223,9 +3836,7 @@ class KernelConfig:
         disabled = o.INITRAMFS_GENERATOR == "none" and not o.INITRAMFS_IMAGE
         if disabled:
             if o.INITRAMFS_CONFIG or o.INITRAMFS_COMPRESSION != "auto":
-                raise ValueError(
-                    "Producer config/compression requires an initramfs generator"
-                )
+                raise ValueError("Producer config/compression requires an initramfs generator")
             if not auto:
                 return
         self.evidence = Inspector(self.host.root).discover(
@@ -4236,9 +3847,7 @@ class KernelConfig:
             auto,
         )
         if auto:
-            if self.evidence["needs_initrd"] and not blocking_issues(
-                self.evidence["issues"]
-            ):
+            if self.evidence["needs_initrd"] and not blocking_issues(self.evidence["issues"]):
                 self.required_initrd = ["BLK_DEV_INITRD"] + [
                     "RD_" + fmt.upper() for fmt in self.evidence["required_formats"]
                 ]
@@ -4257,12 +3866,8 @@ class KernelConfig:
         render(result, self.values)
         if blocking_issues(result["issues"]):
             if self.options.STRICT:
-                raise ValueError(
-                    "Strict initramfs validation failed; original config was not modified"
-                )
-            warn(
-                "Warning: initramfs compatibility is not established; use --strict to reject this result."
-            )
+                raise ValueError("Strict initramfs validation failed; original config was not modified")
+            warn("Warning: initramfs compatibility is not established; use --strict to reject this result.")
 
     def run(self):
         o = self.options
@@ -4272,16 +3877,12 @@ class KernelConfig:
             if "PLATFORM_DRIVERS" not in self.supplied:
                 o.PLATFORM_DRIVERS = "auto"
         elif o.NATIVE_ARCH:
-            print(
-                "==> Native hardware detection skipped for cross compilation or a different target architecture"
-            )
+            print("==> Native hardware detection skipped for cross compilation or a different target architecture")
         baseline = self.original.read_bytes()
         self.before = parse_config(baseline.decode())
         self.values = self.before.copy()
         validate_options(o)
-        self.native_allowed = {
-            name for name in self.supplied if getattr(o, name) in ("on", "auto")
-        }
+        self.native_allowed = {name for name in self.supplied if getattr(o, name) in ("on", "auto")}
         self.resolve_host()
         for setting, value in (
             ("DISABLE_SYMBOLS", "n"),
@@ -4292,18 +3893,12 @@ class KernelConfig:
             if raw and raw != "none":
                 for sym in symbol_list(raw, setting):
                     if self.overrides.setdefault(sym, value) != value:
-                        raise ValueError(
-                            f"Conflicting explicit values for CONFIG_{sym}"
-                        )
-        self.protected = set(
-            symbol_list(o.PROTECTED_CONFIG_SYMBOLS, "PROTECTED_CONFIG_SYMBOLS")
-        )
+                        raise ValueError(f"Conflicting explicit values for CONFIG_{sym}")
+        self.protected = set(symbol_list(o.PROTECTED_CONFIG_SYMBOLS, "PROTECTED_CONFIG_SYMBOLS"))
         self.inspect_initramfs()
         if o.CHECK:
             self.verify_initramfs()
-            print(
-                "Check passed: inputs and kernel tree prerequisites are valid. No files were modified."
-            )
+            print("Check passed: inputs and kernel tree prerequisites are valid. No files were modified.")
             return
         self.load_metadata()
         with tempfile.TemporaryDirectory(
@@ -4324,19 +3919,12 @@ class KernelConfig:
                         f"Warning: the bootloader passes {', '.join(map(str, images))} to every kernel, but CONFIG_BLK_DEV_INITRD is off: this kernel ignores them. --initrd-compression=auto adds initrd support and the decoders they need."
                     )
             caps = ("UCLAMP_TASK", "UCLAMP_TASK_GROUP", "SCHED_AUTOGROUP")
-            print(
-                "Scheduler capabilities for the next build: "
-                + ", ".join(f"{s}={self.value(s)}" for s in caps)
-            )
-            print(
-                "These capabilities do not establish a measured performance improvement."
-            )
+            print("Scheduler capabilities for the next build: " + ", ".join(f"{s}={self.value(s)}" for s in caps))
+            print("These capabilities do not establish a measured performance improvement.")
             if o.DRY_RUN:
                 print(f"==> Dry-run changes for {self.original}")
                 show_changes(self.before, self.values)
-                print(
-                    "Dry-run complete. Original config was not modified; active module probes were skipped."
-                )
+                print("Dry-run complete. Original config was not modified; active module probes were skipped.")
             else:
                 commit_config(self.original, self.work, baseline)
 
@@ -4358,9 +3946,7 @@ class KernelConfig:
         return self.value(sym) == "y"
 
     def available(self, sym):
-        return sym in self.defined and not any(
-            unmet_terms(expr, self.values) for expr in self.depends[sym]
-        )
+        return sym in self.defined and not any(unmet_terms(expr, self.values) for expr in self.depends[sym])
 
     def set_value(self, sym, value, *, explicit=False):
         """Preserve existing modules for profile requests. Explicit requests require an exact match."""
@@ -4417,10 +4003,7 @@ class KernelConfig:
             self.set_value(sym, "n")
 
     def parents(self, names):
-        refresh = any(
-            s in self.defined and s not in self.protected and not self.enabled(s)
-            for s in names.split()
-        )
+        refresh = any(s in self.defined and s not in self.protected and not self.enabled(s) for s in names.split())
         self.enable(names)
         if refresh:
             self.refresh()
@@ -4433,9 +4016,7 @@ class KernelConfig:
 
     def require(self, names):
         missing = [s for s in names.split() if s not in self.defined]
-        self.issues.extend(
-            f"CONFIG_{s} is not defined in this kernel tree" for s in missing
-        )
+        self.issues.extend(f"CONFIG_{s} is not defined in this kernel tree" for s in missing)
         return not missing
 
     def choice(self, selected, names):
@@ -4444,9 +4025,7 @@ class KernelConfig:
         others = [s for s in names.split() if s != selected and s in self.defined]
         for s in [selected, *others]:
             if s in self.protected and self.value(s) != ("y" if s == selected else "n"):
-                self.issues.append(
-                    f"choice CONFIG_{selected} conflicts with protected CONFIG_{s}"
-                )
+                self.issues.append(f"choice CONFIG_{selected} conflicts with protected CONFIG_{s}")
                 return
         for s in others:
             self.request(s, "n")
@@ -4492,9 +4071,7 @@ class KernelConfig:
         if mode == "full":
             self.forget("TICK_CPU_ACCOUNTING", "VIRT_CPU_ACCOUNTING")
         self.choice(
-            {"full": "NO_HZ_FULL", "idle": "NO_HZ_IDLE", "periodic": "HZ_PERIODIC"}[
-                mode
-            ],
+            {"full": "NO_HZ_FULL", "idle": "NO_HZ_IDLE", "periodic": "HZ_PERIODIC"}[mode],
             "HZ_PERIODIC NO_HZ_IDLE NO_HZ_FULL",
         )
         if mode != "full" and not self.enabled("RCU_EXPERT"):
@@ -4534,9 +4111,7 @@ class KernelConfig:
                 model = "rt"
             elif "PREEMPT" in self.defined and not self.enabled("ARCH_NO_PREEMPT"):
                 if profile == "realtime":
-                    print(
-                        "    (PREEMPT_RT prerequisites are not enabled; using full preemption)"
-                    )
+                    print("    (PREEMPT_RT prerequisites are not enabled; using full preemption)")
                 model = "full"
             elif "PREEMPT_NONE" in self.values:
                 model = "none"
@@ -4558,9 +4133,7 @@ class KernelConfig:
             self.request("NUMA_BALANCING", "n")
             return
         self.request("NUMA")
-        self.request(
-            "NUMA_MIGRATION" if "NUMA_MIGRATION" in self.defined else "MIGRATION"
-        )
+        self.request("NUMA_MIGRATION" if "NUMA_MIGRATION" in self.defined else "MIGRATION")
         self.request("NUMA_BALANCING")
         self.request("NUMA_BALANCING_DEFAULT_ENABLED")
 
@@ -4580,9 +4153,7 @@ class KernelConfig:
                 )
         self.toggle("LRU_GEN", o.LRU_GEN)
         self.toggle("LRU_GEN_ENABLED", o.LRU_GEN)
-        if (o.ZSWAP != "keep" or o.ZSWAP_COMPRESSOR != "keep") and self.require(
-            "ZSWAP"
-        ):
+        if (o.ZSWAP != "keep" or o.ZSWAP_COMPRESSOR != "keep") and self.require("ZSWAP"):
             if o.ZSWAP == "off":
                 self.forget("ZSWAP")
                 self.request("ZSWAP", "n")
@@ -4605,16 +4176,12 @@ class KernelConfig:
             if mode == "keep":
                 mode = "module" if self.value("ZRAM") == "m" else "builtin"
             if mode == "module" and not self.enabled("MODULES"):
-                self.issues.append(
-                    "ZRAM=module requires CONFIG_MODULES=y; module support was not changed"
-                )
+                self.issues.append("ZRAM=module requires CONFIG_MODULES=y; module support was not changed")
             else:
                 self.request("ZRAM", {"off": "n", "module": "m", "builtin": "y"}[mode])
                 if o.ZRAM_COMPRESSOR != "keep":
                     suffix = o.ZRAM_COMPRESSOR.upper().replace("-", "")
-                    backend = "ZRAM_BACKEND_" + (
-                        "LZO" if suffix == "LZORLE" else suffix
-                    )
+                    backend = "ZRAM_BACKEND_" + ("LZO" if suffix == "LZORLE" else suffix)
                     selected = "ZRAM_DEF_COMP_" + suffix
                     if self.require(f"{backend} {selected}"):
                         self.request(backend)
@@ -4635,13 +4202,9 @@ class KernelConfig:
                 self.request("KMALLOC_PARTITION_CACHES", "n")
             elif self.require(selected):
                 self.request("KMALLOC_PARTITION_CACHES")
-                self.choice(
-                    selected, "KMALLOC_PARTITION_RANDOM KMALLOC_PARTITION_TYPED"
-                )
+                self.choice(selected, "KMALLOC_PARTITION_RANDOM KMALLOC_PARTITION_TYPED")
         elif mode == "typed":
-            self.issues.append(
-                "typed kmalloc partitioning is not supported by this kernel"
-            )
+            self.issues.append("typed kmalloc partitioning is not supported by this kernel")
         else:
             self.request("RANDOM_KMALLOC_CACHES", "y" if mode == "random" else "n")
 
@@ -4707,17 +4270,9 @@ class KernelConfig:
         for sym in ("MODULE_FORCE_LOAD", "MODULE_FORCE_UNLOAD"):
             mode = getattr(o, sym)
             if mode == "on" and not self.enabled("MODULES"):
-                self.issues.append(
-                    f"{sym}=on requires CONFIG_MODULES=y; module support was not changed"
-                )
-            elif (
-                mode == "on"
-                and sym == "MODULE_FORCE_UNLOAD"
-                and not self.enabled("MODULE_UNLOAD")
-            ):
-                self.issues.append(
-                    "MODULE_FORCE_UNLOAD=on requires CONFIG_MODULE_UNLOAD=y"
-                )
+                self.issues.append(f"{sym}=on requires CONFIG_MODULES=y; module support was not changed")
+            elif mode == "on" and sym == "MODULE_FORCE_UNLOAD" and not self.enabled("MODULE_UNLOAD"):
+                self.issues.append("MODULE_FORCE_UNLOAD=on requires CONFIG_MODULE_UNLOAD=y")
             else:
                 self.toggle(sym, mode)
         self.toggle("CRYPTO_USER_API_ENABLE_OBSOLETE", o.OBSOLETE_CRYPTO)
@@ -4727,9 +4282,7 @@ class KernelConfig:
                     f"NFS_UDP={o.NFS_UDP} requires enabled CONFIG_NFS_FS; NFS was not enabled implicitly"
                 )
             else:
-                self.request(
-                    "NFS_DISABLE_UDP_SUPPORT", "y" if o.NFS_UDP == "off" else "n"
-                )
+                self.request("NFS_DISABLE_UDP_SUPPORT", "y" if o.NFS_UDP == "off" else "n")
         if o.UCLAMP == "on":
             self.request("CPU_FREQ")
             self.request("CPU_FREQ_GOV_SCHEDUTIL")
@@ -4751,9 +4304,7 @@ class KernelConfig:
         self.memory_controls()
         self.network_controls()
         if o.IO_URING == "off" and not self.enabled("EXPERT"):
-            self.issues.append(
-                "IO_URING=off requires CONFIG_EXPERT=y; EXPERT was not changed"
-            )
+            self.issues.append("IO_URING=off requires CONFIG_EXPERT=y; EXPERT was not changed")
         else:
             self.toggle("IO_URING", o.IO_URING)
 
@@ -4780,9 +4331,7 @@ class KernelConfig:
                     if self.overrides.get(sym) != "y":
                         self.issues.append(f"protected CONFIG_{sym}=y {reason}")
                 else:
-                    print(
-                        f"==> Disabling HVO by default on Linux {version} (allowed from 7.2)"
-                    )
+                    print(f"==> Disabling HVO by default on Linux {version} (allowed from 7.2)")
                     self.disable(sym)
 
     def classify(self, path, block):
@@ -4792,13 +4341,9 @@ class KernelConfig:
         for name, (pattern, excluded) in self.patterns.items():
             if sym in excluded:
                 continue
-            if name == "LEGACY" and (
-                sym == "CRYPTO_USER_API" or sym.startswith("CRYPTO_USER_API_")
-            ):
+            if name == "LEGACY" and (sym == "CRYPTO_USER_API" or sym.startswith("CRYPTO_USER_API_")):
                 continue
-            if any(
-                pattern.search(text) for text in [block["prompt"], *block["context"]]
-            ):
+            if any(pattern.search(text) for text in [block["prompt"], *block["context"]]):
                 self.prune_groups[name].add(sym)
         if path not in VENDOR_FILES:
             return
@@ -4807,21 +4352,16 @@ class KernelConfig:
             m = re.search(regex, expr)
             return m and not expr[: m.start()].rstrip(" (").endswith("!")
 
-        intel = (
-            "CPU_SUP_INTEL|KVM_INTEL|INTEL_TDX|X86_INTEL_|INTEL_IDLE|INTEL_IFS|X86_SGX"
-        )
+        intel = "CPU_SUP_INTEL|KVM_INTEL|INTEL_TDX|X86_INTEL_|INTEL_IDLE|INTEL_IFS|X86_SGX"
         amd = "CPU_SUP_AMD|CPU_SUP_HYGON|KVM_AMD|AMD_MEM_ENCRYPT|SEV|X86_AMD_|AMD_HFI"
         for vendor, include, exclude in (
             ("intel", intel, amd + "|X86_INTEL_TSX_MODE_OFF"),
             ("amd", amd, intel),
         ):
-            if re.search(exclude, sym) or any(
-                positive(expr, exclude) for expr in self.depends[sym]
-            ):
+            if re.search(exclude, sym) or any(positive(expr, exclude) for expr in self.depends[sym]):
                 continue
             if re.search(include, sym) or any(
-                all(positive(part, include) for part in split_expression(expr, "||"))
-                for expr in self.depends[sym]
+                all(positive(part, include) for part in split_expression(expr, "||")) for expr in self.depends[sym]
             ):
                 self.vendor_symbols[vendor].add(sym)
 
@@ -4850,9 +4390,7 @@ class KernelConfig:
             for sym in sorted(planned):
                 for selector in self.selectors[sym]:
                     if selector not in planned and self.value(selector) != "n":
-                        print(
-                            f"Retaining CONFIG_{sym}: selected by enabled CONFIG_{selector}"
-                        )
+                        print(f"Retaining CONFIG_{sym}: selected by enabled CONFIG_{selector}")
                         retained.add(sym)
                         break
             if not retained:
@@ -4879,43 +4417,27 @@ class KernelConfig:
     def migrate_legacy(self):
         for alias, replacement in DEPRECATED.items():
             desired = self.value(alias)
-            if (
-                not self.prunable(alias)
-                or desired == "n"
-                or not self.unselected([alias])
-            ):
+            if not self.prunable(alias) or desired == "n" or not self.unselected([alias]):
                 continue
             current = self.value(replacement)
             if current == "y":
                 desired = "y"
             if replacement not in self.defined:
-                print(
-                    f"Retaining CONFIG_{alias}: replacement CONFIG_{replacement} is unavailable"
-                )
+                print(f"Retaining CONFIG_{alias}: replacement CONFIG_{replacement} is unavailable")
             elif replacement in self.protected and current != desired:
-                print(
-                    f"Retaining CONFIG_{alias}: replacement CONFIG_{replacement} is protected at {current}"
-                )
+                print(f"Retaining CONFIG_{alias}: replacement CONFIG_{replacement} is protected at {current}")
             else:
                 print(f"Migrating CONFIG_{alias} to CONFIG_{replacement}={desired}")
                 self.request(replacement, desired)
                 self.disable(alias)
         if self.enabled("SGETMASK_SYSCALL") and not self.enabled("EXPERT"):
-            print(
-                "Retaining CONFIG_SGETMASK_SYSCALL: its prompt requires CONFIG_EXPERT=y; EXPERT was not changed"
-            )
-        if (
-            self.version < (7, 4)
-            or not self.prunable("SYSFB_SIMPLEFB")
-            or not self.enabled("SYSFB_SIMPLEFB")
-        ):
+            print("Retaining CONFIG_SGETMASK_SYSCALL: its prompt requires CONFIG_EXPERT=y; EXPERT was not changed")
+        if self.version < (7, 4) or not self.prunable("SYSFB_SIMPLEFB") or not self.enabled("SYSFB_SIMPLEFB"):
             return
         level = self.value("DRM_SIMPLEDRM")
         if level == "n":
             if self.value("FB_SIMPLE") != "n":
-                print(
-                    "Retaining CONFIG_SYSFB_SIMPLEFB: the fbdev simplefb console uses it"
-                )
+                print("Retaining CONFIG_SYSFB_SIMPLEFB: the fbdev simplefb console uses it")
                 return
         else:
             replacements = [
@@ -4927,13 +4449,9 @@ class KernelConfig:
                 if use and sym in self.defined
             ]
             if not replacements:
-                print(
-                    "Retaining CONFIG_SYSFB_SIMPLEFB: neither efidrm nor vesadrm is available"
-                )
+                print("Retaining CONFIG_SYSFB_SIMPLEFB: neither efidrm nor vesadrm is available")
                 return
-            print(
-                f"Migrating CONFIG_SYSFB_SIMPLEFB to CONFIG_{' CONFIG_'.join(replacements)}={level}"
-            )
+            print(f"Migrating CONFIG_SYSFB_SIMPLEFB to CONFIG_{' CONFIG_'.join(replacements)}={level}")
             for sym in replacements:
                 self.request(sym, level)
         self.disable("SYSFB_SIMPLEFB")
@@ -5030,28 +4548,20 @@ class KernelConfig:
         if (
             (o.PRUNE_DEBUG_TRACE or o.PRUNE_COVERAGE)
             and self.enabled("DEBUG_KERNEL")
-            and not protected_choice(
-                "DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT DEBUG_INFO_DWARF4 DEBUG_INFO_DWARF5"
-            )
+            and not protected_choice("DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT DEBUG_INFO_DWARF4 DEBUG_INFO_DWARF5")
         ):
-            self.select(
-                "DEBUG_INFO_NONE DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT DEBUG_INFO_DWARF4 DEBUG_INFO_DWARF5"
-            )
+            self.select("DEBUG_INFO_NONE DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT DEBUG_INFO_DWARF4 DEBUG_INFO_DWARF5")
         if (
             (o.PRUNE_COVERAGE or o.PRUNE_OBSERVABILITY or o.PRUNE_DEBUG_TRACE)
             and self.enabled("FTRACE")
             and self.overrides.get("FTRACE") != "n"
             and not protected_choice("PROFILE_ANNOTATED_BRANCHES PROFILE_ALL_BRANCHES")
         ):
-            self.select(
-                "BRANCH_PROFILE_NONE PROFILE_ANNOTATED_BRANCHES PROFILE_ALL_BRANCHES"
-            )
+            self.select("BRANCH_PROFILE_NONE PROFILE_ANNOTATED_BRANCHES PROFILE_ALL_BRANCHES")
         if o.PRUNE_RUNTIME_VERIFICATION or o.PRUNE_OBSERVABILITY or o.PRUNE_DEBUG_TRACE:
             self.disable("RV")
         if o.PRUNE_HARDENING:
-            print(
-                "==> Disabling hardening options (this reduces kernel security hardening)"
-            )
+            print("==> Disabling hardening options (this reduces kernel security hardening)")
             self.prune(
                 "HARDENING",
                 (
@@ -5071,8 +4581,7 @@ class KernelConfig:
 
     def x2apic(self):
         if not self.enabled("HYPERVISOR_GUEST") and (
-            ("IOMMU_SUPPORT" in self.defined and not self.enabled("IOMMU_SUPPORT"))
-            or not self.available("IRQ_REMAP")
+            ("IOMMU_SUPPORT" in self.defined and not self.enabled("IOMMU_SUPPORT")) or not self.available("IRQ_REMAP")
         ):
             return
         self.prefer("X86_X2APIC")
@@ -5081,9 +4590,7 @@ class KernelConfig:
         locked = self.protected | self.overrides.keys()
         if (
             self.enabled("UNWINDER_FRAME_POINTER")
-            and not locked.intersection(
-                ["UNWINDER_ORC", "UNWINDER_FRAME_POINTER", "UNWINDER_GUESS"]
-            )
+            and not locked.intersection(["UNWINDER_ORC", "UNWINDER_FRAME_POINTER", "UNWINDER_GUESS"])
             and self.available("UNWINDER_ORC")
         ):
             self.choice("UNWINDER_ORC", "UNWINDER_FRAME_POINTER UNWINDER_GUESS")
@@ -5123,9 +4630,7 @@ class KernelConfig:
         if selected in self.defined:
             self.select(" ".join([selected, *(s for s in choices if s != selected)]))
         elif choices or "HZ" not in self.defined:
-            self.issues.append(
-                f"TIMER_HZ={hz} is unavailable in this kernel configuration"
-            )
+            self.issues.append(f"TIMER_HZ={hz} is unavailable in this kernel configuration")
             return
         self.set_value("HZ", hz)
 
@@ -5137,11 +4642,7 @@ class KernelConfig:
             "RSEQ SCHED_CLUSTER SCHED_MC SCHED_MC_PRIO SCHED_SMT"
         )
         self.disable("CC_OPTIMIZE_FOR_SIZE SLUB_TINY")
-        if (
-            self.enabled("EXPERT")
-            and self.enabled("BASE_SMALL")
-            and self.overrides.get("BASE_SMALL") != "y"
-        ):
+        if self.enabled("EXPERT") and self.enabled("BASE_SMALL") and self.overrides.get("BASE_SMALL") != "y":
             self.disable("BASE_SMALL")
         if self.enabled("SCHED_ALT") and "SCHED_ALT" not in self.protected:
             self.disable("SCHED_ALT")
@@ -5180,9 +4681,7 @@ class KernelConfig:
             extra = "MQ_IOSCHED_DEADLINE MQ_IOSCHED_KYBER"
             basic = False
             if "NET" not in self.defined or self.enabled("NET"):
-                basic = "TCP_CONG_ADVANCED" in self.defined and not self.enabled(
-                    "TCP_CONG_ADVANCED"
-                )
+                basic = "TCP_CONG_ADVANCED" in self.defined and not self.enabled("TCP_CONG_ADVANCED")
                 parents += " NET_SCHED TCP_CONG_ADVANCED"
                 extra += " NET_SCH_FQ NET_SCH_FQ_CODEL TCP_CONG_ADVANCED TCP_CONG_BBR"
             self.parents(parents)
@@ -5215,9 +4714,7 @@ class KernelConfig:
                 + zswap
             )
         self.prefer("SLUB_CPU_PARTIAL")
-        self.select(
-            "TRANSPARENT_HUGEPAGE_MADVISE TRANSPARENT_HUGEPAGE_ALWAYS TRANSPARENT_HUGEPAGE_NEVER"
-        )
+        self.select("TRANSPARENT_HUGEPAGE_MADVISE TRANSPARENT_HUGEPAGE_ALWAYS TRANSPARENT_HUGEPAGE_NEVER")
         self.enable("PERSISTENT_HUGE_ZERO_FOLIO RSEQ_SLICE_EXTENSION")
         if o.ZSWAP != "off":
             self.enable("ZSWAP_SHRINKER_DEFAULT_ON")
@@ -5245,14 +4742,10 @@ class KernelConfig:
                     )
                     break
         if not self.enabled("NO_HZ_FULL"):
-            self.select(
-                "TICK_CPU_ACCOUNTING VIRT_CPU_ACCOUNTING_GEN VIRT_CPU_ACCOUNTING_NATIVE"
-            )
+            self.select("TICK_CPU_ACCOUNTING VIRT_CPU_ACCOUNTING_GEN VIRT_CPU_ACCOUNTING_NATIVE")
         if name == "server":
             if self.value("FW_LOADER") != "n":
-                self.enable(
-                    "FW_LOADER_COMPRESS FW_LOADER_COMPRESS_XZ FW_LOADER_COMPRESS_ZSTD"
-                )
+                self.enable("FW_LOADER_COMPRESS FW_LOADER_COMPRESS_XZ FW_LOADER_COMPRESS_ZSTD")
             if self.enabled("ARCH_SUPPORTS_MEMORY_FAILURE"):
                 self.enable("MEMORY_FAILURE")
             if "SOFTLOCKUP_DETECTOR" in self.defined:
@@ -5265,17 +4758,10 @@ class KernelConfig:
                 if not debug:
                     self.disable("DEBUG_MISC X86_DEBUG_FPU RCU_TRACE")
         if not (o.PRUNE_OBSERVABILITY or o.PRUNE_DEBUG_TRACE):
-            self.enable(
-                "CPU_FREQ_STAT IRQ_TIME_ACCOUNTING PSI" if name == "server" else "PSI"
-            )
+            self.enable("CPU_FREQ_STAT IRQ_TIME_ACCOUNTING PSI" if name == "server" else "PSI")
             self.disable("PSI_DEFAULT_DISABLED")
-        has_numa = o.NUMA_SUPPORT != "off" and (
-            o.NUMA_SUPPORT == "on" or self.enabled("NUMA")
-        )
-        if has_numa and (
-            o.NUMA_BALANCING == "on"
-            or (o.NUMA_BALANCING == "keep" and o.NUMA_BALANCING_MODE != "off")
-        ):
+        has_numa = o.NUMA_SUPPORT != "off" and (o.NUMA_SUPPORT == "on" or self.enabled("NUMA"))
+        if has_numa and (o.NUMA_BALANCING == "on" or (o.NUMA_BALANCING == "keep" and o.NUMA_BALANCING_MODE != "off")):
             self.balancing("on")
 
     def profile_controls(self):
@@ -5287,14 +4773,10 @@ class KernelConfig:
             mode = o.PREEMPT_MODE
             selected = "PREEMPT" if mode == "full" else "PREEMPT_" + mode.upper()
             if selected not in self.defined:
-                self.issues.append(
-                    f"PREEMPT_MODE={mode} requires unavailable CONFIG_{selected}"
-                )
+                self.issues.append(f"PREEMPT_MODE={mode} requires unavailable CONFIG_{selected}")
             else:
                 self.preemption(mode)
-                self.set_value(
-                    "PREEMPT_DYNAMIC", "y" if mode in ("full", "lazy") else "n"
-                )
+                self.set_value("PREEMPT_DYNAMIC", "y" if mode in ("full", "lazy") else "n")
         self.timer(o.TIMER_HZ, name)
         for setting, sym, skip in (
             ("SCHED_CACHE_MODE", "SCHED_CACHE", o.SCHED_CACHE != "none"),
@@ -5308,12 +4790,8 @@ class KernelConfig:
                 if sym == "NUMA_BALANCING" or name not in ("server", "desktop"):
                     continue
                 mode = "on"
-            elif sym not in self.defined and not (
-                sym == "NUMA_BALANCING" and mode == "off"
-            ):
-                self.issues.append(
-                    f"{setting}={mode} requires unavailable CONFIG_{sym}"
-                )
+            elif sym not in self.defined and not (sym == "NUMA_BALANCING" and mode == "off"):
+                self.issues.append(f"{setting}={mode} requires unavailable CONFIG_{sym}")
                 continue
             if sym == "LRU_GEN":
                 if mode == "on":
@@ -5325,9 +4803,7 @@ class KernelConfig:
             elif sym == "SCHED_CACHE":
                 self.set_value(sym, "y" if mode == "on" else "n")
             elif mode == "on":
-                self.enable(
-                    "NUMA_MIGRATION MIGRATION NUMA_BALANCING NUMA_BALANCING_DEFAULT_ENABLED"
-                )
+                self.enable("NUMA_MIGRATION MIGRATION NUMA_BALANCING NUMA_BALANCING_DEFAULT_ENABLED")
             else:
                 self.disable("NUMA_BALANCING_DEFAULT_ENABLED NUMA_BALANCING")
 
@@ -5352,9 +4828,7 @@ class KernelConfig:
         text = " ".join(dmi)
         hypervisor = re.search(r"^flags.*\bhypervisor\b", self.cpuinfo, re.MULTILINE)
         if h.children("sys/bus/vmbus/devices") or (
-            hypervisor
-            and "microsoft corporation" in dmi[0]
-            and "virtual machine" in dmi[1]
+            hypervisor and "microsoft corporation" in dmi[0] and "virtual machine" in dmi[1]
         ):
             return "hyperv"
         if "vmware" in text or any(v == "15ad" for _, v, _, _ in self.pci):
@@ -5367,13 +4841,7 @@ class KernelConfig:
             return "virtualbox"
         virtio = h.children("sys/bus/virtio/devices")
         if h.path("sys/firmware/qemu_fw_cfg").is_dir() or (
-            hypervisor
-            and (
-                virtio
-                or re.search(
-                    "qemu|kvm|bochs|seabios|ovirt|rhev|openstack|proxmox", text
-                )
-            )
+            hypervisor and (virtio or re.search("qemu|kvm|bochs|seabios|ovirt|rhev|openstack|proxmox", text))
         ):
             return "qemu"
         if (
@@ -5387,8 +4855,7 @@ class KernelConfig:
             return "unknown"
         return (
             "baremetal"
-            if any(dmi[:2])
-            and re.search(r"^(processor|vendor_id)", self.cpuinfo, re.MULTILINE)
+            if any(dmi[:2]) and re.search(r"^(processor|vendor_id)", self.cpuinfo, re.MULTILINE)
             else "unknown"
         )
 
@@ -5489,9 +4956,7 @@ class KernelConfig:
                 "102b": "mgag200",
             }
             profiles = {
-                vendors[v]
-                for _, v, _, c in self.pci
-                if v in vendors and c.startswith(("0300", "0301", "0302", "0380"))
+                vendors[v] for _, v, _, c in self.pci if v in vendors and c.startswith(("0300", "0301", "0302", "0380"))
             }
         return "multiple" if len(profiles) > 1 else next(iter(profiles), "unknown")
 
@@ -5499,16 +4964,10 @@ class KernelConfig:
         try:
             data = self.host.path("sys/kernel/boot_params/data").read_bytes()
             if len(data) >= 0x220:
-                return (
-                    "on" if any(data[0x218:0x21C]) and any(data[0x21C:0x220]) else "off"
-                )
+                return "on" if any(data[0x218:0x21C]) and any(data[0x21C:0x220]) else "off"
         except OSError:
             pass
-        return (
-            "on"
-            if re.search(r"(?:^|\s)initrd=", self.host.read("proc/cmdline"))
-            else "unknown"
-        )
+        return "on" if re.search(r"(?:^|\s)initrd=", self.host.read("proc/cmdline")) else "unknown"
 
     def detect_cpus(self):
         for name in ("present", "possible", "online"):
@@ -5525,9 +4984,9 @@ class KernelConfig:
 
     def multiple_nodes(self):
         nodes = "sys/devices/system/node"
-        return any(
-            re.match("node[1-9]", n) for n in self.host.children(nodes)
-        ) or self.host.read(nodes + "/online") not in ("", "0")
+        return any(re.match("node[1-9]", n) for n in self.host.children(nodes)) or self.host.read(
+            nodes + "/online"
+        ) not in ("", "0")
 
     def resolve_host(self):
         o, h = self.options, self.host
@@ -5538,11 +4997,7 @@ class KernelConfig:
                 re.MULTILINE,
             )
         )
-        self.version = (
-            tuple(int(version[k]) for k in ("VERSION", "PATCHLEVEL"))
-            if len(version) == 2
-            else ()
-        )
+        self.version = tuple(int(version[k]) for k in ("VERSION", "PATCHLEVEL")) if len(version) == 2 else ()
         self.cpuinfo = h.read("proc/cpuinfo")
         self.flags = []
         for cpu in re.split(r"\n\s*\n", self.cpuinfo):
@@ -5561,7 +5016,7 @@ class KernelConfig:
             "GenuineIntel": "intel",
             "AuthenticAMD": "amd",
             "HygonGenuine": "amd",
-        }.get(self.cpu.get("vendor_id"), "unknown")
+        }.get(self.cpu.get("vendor_id", ""), "unknown")
         self.pci = []
         if (
             "auto"
@@ -5576,9 +5031,7 @@ class KernelConfig:
         ):
             for dev in h.children("sys/bus/pci/devices"):
                 ids = [
-                    h.read(f"sys/bus/pci/devices/{dev}/{key}")
-                    .lower()
-                    .removeprefix("0x")
+                    h.read(f"sys/bus/pci/devices/{dev}/{key}").lower().removeprefix("0x")
                     for key in ("vendor", "device", "class")
                 ]
                 self.pci.append((dev, *ids))
@@ -5587,9 +5040,7 @@ class KernelConfig:
             if self.native:
                 o.HOST_TYPE = self.detect_type()
             else:
-                warn(
-                    "Host type detection skipped for cross compilation or a different target architecture"
-                )
+                warn("Host type detection skipped for cross compilation or a different target architecture")
                 o.HOST_TYPE = "unknown"
         if o.OPTIMIZATION_PROFILE == "auto":
             o.OPTIMIZATION_PROFILE, reason = self.auto_profile(explicit_guest)
@@ -5606,41 +5057,24 @@ class KernelConfig:
             o.DMA_ENGINE_SUPPORT = "on" if h.children("sys/class/dma") else "off"
         if o.IOMMU_SUPPORT == "auto":
             tables = h.children("sys/firmware/acpi/tables")
-            o.IOMMU_SUPPORT = (
-                "on"
-                if h.children("sys/class/iommu")
-                or {"DMAR", "IVRS"}.intersection(tables)
-                else "off"
-            )
+            o.IOMMU_SUPPORT = "on" if h.children("sys/class/iommu") or {"DMAR", "IVRS"}.intersection(tables) else "off"
         if o.NUMA_SUPPORT == "auto":
             o.NUMA_SUPPORT = "on" if self.multiple_nodes() else "off"
         if o.NR_CPUS == "auto":
             o.NR_CPUS = self.detect_cpus()
         if o.INITRD_COMPRESSION != "keep" and o.INITRD_SUPPORT == "off":
             raise ValueError("INITRD_COMPRESSION conflicts with INITRD_SUPPORT=off")
-        balancing = (
-            o.NUMA_BALANCING_MODE if o.NUMA_BALANCING == "keep" else o.NUMA_BALANCING
-        )
+        balancing = o.NUMA_BALANCING_MODE if o.NUMA_BALANCING == "keep" else o.NUMA_BALANCING
         if balancing == "on" and o.NUMA_SUPPORT == "off":
             raise ValueError("NUMA balancing=on conflicts with NUMA_SUPPORT=off")
 
     def has_flag(self, flag, absent=False):
-        return bool(self.flags) and all(
-            flags and (flag in flags) != absent for flags in self.flags
-        )
+        return bool(self.flags) and all(flags and (flag in flags) != absent for flags in self.flags)
 
     def visible(self, names):
-        hidden = {
-            s
-            for s in names.split()
-            if self.types.get(s) in ("bool", "tristate") and not self.prompts[s]
-        }
+        hidden = {s for s in names.split() if self.types.get(s) in ("bool", "tristate") and not self.prompts[s]}
         if hidden:
-            print(
-                "    (no prompt, left to the options that select them: "
-                + " ".join(sorted(hidden))
-                + ")"
-            )
+            print("    (no prompt, left to the options that select them: " + " ".join(sorted(hidden)) + ")")
             for s in hidden:
                 self.requests.pop(s, None)
         return " ".join(s for s in names.split() if s not in hidden)
@@ -5666,22 +5100,14 @@ class KernelConfig:
             "qemu": "CPU_IDLE_GOV_HALTPOLL HALTPOLL_CPUIDLE VIRTIO_FS",
             "hyperv": "HYPERV_UTILS",
         }
-        all_guest = set(
-            " ".join(
-                [common, *drivers.values(), *optional.values(), "DRM_HYPERV FB_HYPERV"]
-            ).split()
-        )
+        all_guest = set(" ".join([common, *drivers.values(), *optional.values(), "DRM_HYPERV FB_HYPERV"]).split())
         if target == "baremetal":
             self.disable(" ".join(all_guest))
             return
         if target not in drivers:
-            print(
-                "==> Could not detect host type; use HOST_TYPE=baremetal, qemu, vmware, hyperv, or virtualbox"
-            )
+            print("==> Could not detect host type; use HOST_TYPE=baremetal, qemu, vmware, hyperv, or virtualbox")
             return
-        keep = set(
-            (common + " " + drivers[target] + " " + optional.get(target, "")).split()
-        )
+        keep = set((common + " " + drivers[target] + " " + optional.get(target, "")).split())
         parents = {
             "hyperv": "SCSI SCSI_LOWLEVEL SERIO",
             "virtualbox": "VIRT_DRIVERS",
@@ -5698,9 +5124,7 @@ class KernelConfig:
 
         if target == "qemu":
             follow("VIRTIO_FS", "FUSE_FS")
-            if self.x86 and (
-                "CPU_IDLE" not in self.defined or self.enabled("CPU_IDLE")
-            ):
+            if self.x86 and ("CPU_IDLE" not in self.defined or self.enabled("CPU_IDLE")):
                 self.prefer("HALTPOLL_CPUIDLE")
         if target == "hyperv":
             follow("HYPERV_UTILS", "CONNECTOR")
@@ -5746,9 +5170,7 @@ class KernelConfig:
             )
             return
         if mode == "on":
-            self.enable(
-                "TCG_TPM HW_RANDOM_TPM TCG_TIS_CORE TCG_TIS TCG_CRB TCG_VTPM_PROXY"
-            )
+            self.enable("TCG_TPM HW_RANDOM_TPM TCG_TIS_CORE TCG_TIS TCG_CRB TCG_VTPM_PROXY")
             return
         transports, versions = self.tpm_transports(devices)
         if not transports:
@@ -5822,9 +5244,7 @@ class KernelConfig:
         return transports, versions
 
     def xfs(self):
-        if not self.defined.intersection(
-            {"XFS_SUPPORT_V4", "XFS_SUPPORT_ASCII_CI"}
-        ) or not shutil.which("xfs_info"):
+        if not self.defined.intersection({"XFS_SUPPORT_V4", "XFS_SUPPORT_ASCII_CI"}) or not shutil.which("xfs_info"):
             return
         if shutil.which("findmnt"):
             mounts = subprocess.run(
@@ -5835,19 +5255,13 @@ class KernelConfig:
             ).stdout.splitlines()
         else:
             mounts = [
-                row.split()[1]
-                for row in self.host.read("proc/self/mounts").splitlines()
-                if row.split()[2] == "xfs"
+                row.split()[1] for row in self.host.read("proc/self/mounts").splitlines() if row.split()[2] == "xfs"
             ]
         features = []
         for mount in mounts:
-            result = subprocess.run(
-                ["xfs_info", mount], capture_output=True, text=True, check=False
-            )
+            result = subprocess.run(["xfs_info", mount], capture_output=True, text=True, check=False)
             if not result.stdout:
-                print(
-                    "    (could not inspect one or more mounted XFS filesystems; leaving settings unchanged)"
-                )
+                print("    (could not inspect one or more mounted XFS filesystems; leaving settings unchanged)")
                 return
             features.append(result.stdout)
         for sym, flag in (
@@ -5871,17 +5285,14 @@ class KernelConfig:
                 targets = {
                     s
                     for s in targets
-                    if not s.startswith("CPU_SUP_")
-                    and s not in ("X86_INTEL_PSTATE", "X86_AMD_PSTATE")
+                    if not s.startswith("CPU_SUP_") and s not in ("X86_INTEL_PSTATE", "X86_AMD_PSTATE")
                 }
             self.disable(" ".join(targets))
             self.enable(f"X86_{vendor.upper()}_PSTATE X86_ACPI_CPUFREQ")
             if vendor == "intel":
                 self.prefer("INTEL_IDLE")
         if o.NATIVE_CPU == "on" and os.getenv("CROSS_COMPILE"):
-            self.issues.append(
-                "NATIVE_CPU=on cannot infer the target CPU with CROSS_COMPILE set"
-            )
+            self.issues.append("NATIVE_CPU=on cannot infer the target CPU with CROSS_COMPILE set")
         elif self.x86 and o.NATIVE_CPU in ("on", "off"):
             if o.NATIVE_CPU == "on" and "X86_NATIVE_CPU" not in self.defined:
                 self.issues.append(
@@ -5934,32 +5345,20 @@ class KernelConfig:
             self.set_value("NR_CPUS", str(n))
         if o.HOST_TYPE != "none":
             self.guest(o.HOST_TYPE)
-        if o.NATIVE_CPU not in ("auto", "on") and (
-            o.OPTIMIZATION_PROFILE != "none" or o.HOST_TYPE in GUESTS
-        ):
+        if o.NATIVE_CPU not in ("auto", "on") and (o.OPTIMIZATION_PROFILE != "none" or o.HOST_TYPE in GUESTS):
             self.x2apic()
-        if o.PLATFORM_DRIVERS == "auto" and (
-            not o.NATIVE_ARCH or "PLATFORM_DRIVERS" in self.supplied
-        ):
+        if o.PLATFORM_DRIVERS == "auto" and (not o.NATIVE_ARCH or "PLATFORM_DRIVERS" in self.supplied):
             self.platform_drivers()
 
     @property
     def target_vendor(self):
-        return (
-            self.options.CPU_VENDOR_FILTER
-            if self.options.CPU_VENDOR_FILTER in ("intel", "amd")
-            else self.vendor
-        )
+        return self.options.CPU_VENDOR_FILTER if self.options.CPU_VENDOR_FILTER in ("intel", "amd") else self.vendor
 
     def loadable(self, sym, evidence):
         if sym not in self.defined:
             print(f"    {evidence} -> CONFIG_{sym} not available in this tree")
             return
-        module = (
-            not self.enabled(sym)
-            and self.enabled("MODULES")
-            and self.types.get(sym) == "tristate"
-        )
+        module = not self.enabled(sym) and self.enabled("MODULES") and self.types.get(sym) == "tristate"
         value = "m" if module else "y"
         print(f"    {evidence} -> CONFIG_{sym}={value}")
         if sym in self.protected:
@@ -5974,7 +5373,8 @@ class KernelConfig:
         return self.ecc
 
     def platform_requests(self):
-        parents, drivers = set(), {}
+        parents: set[str] = set()
+        drivers: dict[str, str] = {}
         h = self.host
 
         def add(names, reason, requires=""):
@@ -5983,33 +5383,23 @@ class KernelConfig:
                 drivers.setdefault(sym, reason)
 
         def acpi(hid):
-            return " ".join(
-                n for n in h.children("sys/bus/acpi/devices") if n.startswith(hid + ":")
-            )
+            return " ".join(n for n in h.children("sys/bus/acpi/devices") if n.startswith(hid + ":"))
 
         reason = acpi("IPI0001")
         power = acpi("ACPI000D")
         ssif = False
         if not reason:
-            entries = [
-                e for e in h.children("sys/firmware/dmi/entries") if e.startswith("38-")
-            ]
+            entries = [e for e in h.children("sys/firmware/dmi/entries") if e.startswith("38-")]
             if entries:
                 for entry in entries:
                     try:
-                        data = h.path(
-                            f"sys/firmware/dmi/entries/{entry}/raw"
-                        ).read_bytes()
+                        data = h.path(f"sys/firmware/dmi/entries/{entry}/raw").read_bytes()
                     except OSError:
                         continue
                     if len(data) > 4:
                         ssif = data[4] == 4
                         break
-                reason = (
-                    "DMI type 38 (IPMI SSIF device)"
-                    if ssif
-                    else "DMI type 38 (IPMI device)"
-                )
+                reason = "DMI type 38 (IPMI SSIF device)" if ssif else "DMI type 38 (IPMI device)"
             elif power:
                 reason = f"{power} (ACPI power meter _PMM uses an IPMI OperationRegion)"
         if reason:
@@ -6020,11 +5410,7 @@ class KernelConfig:
         vendor = h.read("sys/class/dmi/id/sys_vendor")
         if vendor in ("HP", "HPE", "Hewlett-Packard", "Hewlett Packard Enterprise"):
             hint = next(
-                (
-                    f"PCI {bdf} 103c:{dev}"
-                    for bdf, v, dev, _ in self.pci
-                    if v == "103c" and dev in ("3306", "3307")
-                ),
+                (f"PCI {bdf} 103c:{dev}" for bdf, v, dev, _ in self.pci if v == "103c" and dev in ("3306", "3307")),
                 "DMI only",
             )
             add("HP_ILO HP_WATCHDOG", f"sys_vendor={vendor} ({hint})", "PCI WATCHDOG")
@@ -6039,12 +5425,7 @@ class KernelConfig:
         for bdf, v, d, cls in self.pci:
             pci = f"PCI {bdf} {v}:{d}"
             if v == "8086":
-                if (
-                    cls == "060000"
-                    and d in IE31200_BRIDGES
-                    and intel
-                    and self.ecc == "on"
-                ):
+                if cls == "060000" and d in IE31200_BRIDGES and intel and self.ecc == "on":
                     add("EDAC_IE31200", f"{pci} (host bridge)", edac)
                 if cls == "0c0500":
                     add("I2C_I801", f"{pci} (SMBus)", "I2C")
@@ -6071,10 +5452,7 @@ class KernelConfig:
                 self.has_flag("pts")
                 and self.enabled("NET")
                 and "X86_PKG_TEMP_THERMAL" in self.defined
-                and (
-                    "X86_THERMAL_VECTOR" not in self.defined
-                    or self.enabled("X86_THERMAL_VECTOR")
-                )
+                and ("X86_THERMAL_VECTOR" not in self.defined or self.enabled("X86_THERMAL_VECTOR"))
             ):
                 add(
                     "X86_PKG_TEMP_THERMAL",
@@ -6105,9 +5483,7 @@ class KernelConfig:
         for sym, reason in requests.items():
             self.loadable(sym, reason)
         if "HP_WATCHDOG" in requests and "ITCO_WDT" in requests:
-            print(
-                "    Both iLO and Intel TCO watchdogs are available. Check which watchdog the service uses."
-            )
+            print("    Both iLO and Intel TCO watchdogs are available. Check which watchdog the service uses.")
 
     def extra_devices(self):
         o = self.options
@@ -6115,14 +5491,9 @@ class KernelConfig:
         if "INTEL_IDXD" not in self.overrides:
             mode = o.INTEL_IDXD
             if mode == "auto" and local and self.x86:
-                if any(
-                    fnmatchcase(n, "????:??:??.?")
-                    for n in self.host.children("sys/bus/pci/drivers/idxd")
-                ):
+                if any(fnmatchcase(n, "????:??:??.?") for n in self.host.children("sys/bus/pci/drivers/idxd")):
                     mode = "on"
-                elif self.has_flag("movdir64b", True) and self.has_flag(
-                    "hypervisor", True
-                ):
+                elif self.has_flag("movdir64b", True) and self.has_flag("hypervisor", True):
                     mode = "off"
             if mode == "on":
                 self.parents("DMADEVICES")
@@ -6144,9 +5515,7 @@ class KernelConfig:
 
     def serial(self):
         if not self.native or not self.x86 or self.options.HOST_TYPE in GUESTS:
-            print(
-                "    Native UART pruning skipped for a different target or virtual machine"
-            )
+            print("    Native UART pruning skipped for a different target or virtual machine")
             return
         state, reason = serial_ports(self.host, self.tree)
         print(f"    Native UART: {state} ({reason})")
@@ -6156,9 +5525,7 @@ class KernelConfig:
         for path in (self.tree / "drivers/tty/serial").rglob("Kconfig*"):
             for block in blocks(path):
                 sym = block["symbol"]
-                if self.enabled(sym) and (
-                    sym in self.protected or sym in self.overrides
-                ):
+                if self.enabled(sym) and (sym in self.protected or sym in self.overrides):
                     print(f"    Retaining UART stack: explicit/protected CONFIG_{sym}")
                     return
                 if self.prunable(sym):
@@ -6171,11 +5538,7 @@ class KernelConfig:
         reason = "ACPI EXTLOG needs an Intel CPU"
         version = os.getenv("KC_RASDAEMON_VERSION", "")
         if self.options.PLATFORM_DRIVERS == "auto":
-            if (
-                not version
-                and self.host.root == Path("/")
-                and shutil.which("rasdaemon")
-            ):
+            if not version and self.host.root == Path("/") and shutil.which("rasdaemon"):
                 version = subprocess.run(
                     ["rasdaemon", "--version"],
                     text=True,
@@ -6199,10 +5562,7 @@ class KernelConfig:
                         reason = "the ACPI tables have no eMCA _DSM for ACPI EXTLOG"
                 except OSError:
                     pass
-            if (
-                extlog
-                and self.overrides.get("ACPI_EXTLOG", self.value("ACPI_EXTLOG")) == "n"
-            ):
+            if extlog and self.overrides.get("ACPI_EXTLOG", self.value("ACPI_EXTLOG")) == "n":
                 extlog = False
                 reason = "ACPI_EXTLOG is off in this config"
             if tables.is_dir():
@@ -6230,16 +5590,12 @@ class KernelConfig:
                 "DRAM ECC is off and no CXL memory device is present",
             ),
         ):
-            if names.startswith("MEMORY_FAILURE") and not self.enabled(
-                "ARCH_SUPPORTS_MEMORY_FAILURE"
-            ):
+            if names.startswith("MEMORY_FAILURE") and not self.enabled("ARCH_SUPPORTS_MEMORY_FAILURE"):
                 continue
             if enabled:
                 result.extend(names.split())
             else:
-                print(
-                    f"    (rasdaemon does not request {', '.join(names.split())}: {why})"
-                )
+                print(f"    (rasdaemon does not request {', '.join(names.split())}: {why})")
         return result
 
     def applications(self, profiles):
@@ -6264,11 +5620,7 @@ class KernelConfig:
                 self.request("CONNECTOR")
             elif app == "rasdaemon":
                 drivers.update(self.rasdaemon())
-            elif (
-                app == "ceph"
-                and "CEPH_FS_INLINE_DATA" in self.defined
-                and not self.enabled("CEPH_FS_INLINE_DATA")
-            ):
+            elif app == "ceph" and "CEPH_FS_INLINE_DATA" in self.defined and not self.enabled("CEPH_FS_INLINE_DATA"):
                 print(
                     "    (CephFS: CEPH_FS_INLINE_DATA is off; check inline_data and uninline old files with an MDS scrub, or pass --enable-symbols=CEPH_FS_INLINE_DATA)"
                 )
@@ -6337,10 +5689,7 @@ class KernelConfig:
         if o.NATIVE_CPU in ("on", "auto"):
             self.acceleration()
         if o.OPTIMIZATION_PROFILE == "server" and self.enabled("MEMORY_FAILURE"):
-            if (
-                self.enabled("ACPI_APEI")
-                and self.overrides.get("ACPI_APEI_MEMORY_FAILURE") != "n"
-            ):
+            if self.enabled("ACPI_APEI") and self.overrides.get("ACPI_APEI_MEMORY_FAILURE") != "n":
                 self.enable("ACPI_APEI_MEMORY_FAILURE")
             if self.enabled("X86_MCE") and "RAS_CEC" in self.defined:
                 if not self.enabled("DEBUG_FS"):
@@ -6348,9 +5697,7 @@ class KernelConfig:
                 elif self.overrides.get("RAS_CEC") != "n":
                     self.enable("RAS_CEC")
         if o.PLATFORM_DRIVERS == "auto" and self.ecc == "off":
-            self.disable(
-                " ".join((MEMORY_DRIVERS | {"RAS_CEC"}) - self.overrides.keys())
-            )
+            self.disable(" ".join((MEMORY_DRIVERS | {"RAS_CEC"}) - self.overrides.keys()))
         if o.SERIAL_SUPPORT == "auto":
             self.serial()
         if (
@@ -6392,18 +5739,13 @@ class KernelConfig:
         }
         for arg in h.read("proc/cmdline").split():
             key, _, value = arg.partition("=")
-            if arg == "nointremap" or any(
-                key + ":" + v in disabled for v in value.split(",")
-            ):
+            if arg == "nointremap" or any(key + ":" + v in disabled for v in value.split(",")):
                 return f"boot parameter {arg} disables interrupt posting"
         units = h.children("sys/class/iommu")
         if not units:
             return "no Intel VT-d capability registers are available; a DMAR table alone is insufficient"
         for unit in units:
-            registers = [
-                h.read(f"sys/class/iommu/{unit}/intel-iommu/{reg}")
-                for reg in ("cap", "ecap")
-            ]
+            registers = [h.read(f"sys/class/iommu/{unit}/intel-iommu/{reg}") for reg in ("cap", "ecap")]
             if not all(re.fullmatch("[a-fA-F0-9]{1,16}", v) for v in registers):
                 return f"{unit} lacks readable Intel VT-d capability registers"
             cap, ecap = [int(r, 16) for r in registers]
@@ -6414,9 +5756,7 @@ class KernelConfig:
     def acceleration(self):
         print("==> Detecting local hardware acceleration")
         if os.getenv("CROSS_COMPILE") or not self.x86:
-            print(
-                "    (local x86 detection skipped for cross compilation or a non-x86 target)"
-            )
+            print("    (local x86 detection skipped for cross compilation or a non-x86 target)")
             return
         if self.has_flag("x2apic"):
             self.x2apic()
@@ -6486,15 +5826,9 @@ class KernelConfig:
             ("CRYPTO_CRCT10DIF_PCLMUL", "pclmulqdq", "CRC_T10DIF"),
         ):
             if flag == "aes" and "CRYPTO_LIB_AES_XTS" in self.defined:
-                print(
-                    "    (bulk AES acceleration is provided by libaes in this kernel)"
-                )
+                print("    (bulk AES acceleration is provided by libaes in this kernel)")
                 continue
-            if (
-                sym in self.protected
-                or self.overrides.get(sym) == "n"
-                or sym not in self.defined
-            ):
+            if sym in self.protected or self.overrides.get(sym) == "n" or sym not in self.defined:
                 continue
             if (
                 self.enabled("KMSAN")
@@ -6502,15 +5836,11 @@ class KernelConfig:
                 or self.value(requires) == "n"
                 or not self.available(sym)
             ):
-                print(
-                    f"    ({sym} skipped: {requires}/crypto dependencies are disabled or KMSAN is enabled)"
-                )
+                print(f"    ({sym} skipped: {requires}/crypto dependencies are disabled or KMSAN is enabled)")
             elif self.has_flag(flag):
                 self.loadable(sym, f"CPU flag {flag} on every visible CPU")
             else:
-                print(
-                    f"    ({sym} skipped: CPU flag {flag} is not confirmed on every visible CPU)"
-                )
+                print(f"    ({sym} skipped: CPU flag {flag} is not confirmed on every visible CPU)")
         if (
             "X86_POSTED_MSI" in self.defined
             and self.overrides.get("X86_POSTED_MSI") != "n"
@@ -6521,13 +5851,11 @@ class KernelConfig:
                 print(f"    (posted MSI skipped: {reason})")
             else:
                 self.enable("X86_POSTED_MSI")
-                print(
-                    "    (runtime use still requires intremap=posted_msi; boot parameters are not modified)"
-                )
+                print("    (runtime use still requires intremap=posted_msi; boot parameters are not modified)")
 
     def build_module_map(self):
         if self.module_map is not None:
-            return
+            return self.module_map
         direct, delegated = set(), set()
         rule = re.compile(r"^\s*obj-\$\(CONFIG_(\w+)\)\s*[-+?:]?=\s*(.*)", re.MULTILINE)
 
@@ -6549,9 +5877,7 @@ class KernelConfig:
                 return
             module = objects[0]
             guards = {key for key, _ in rule.findall(data)}
-            composite = re.search(
-                rf"^\s*{re.escape(module)}-(?:y|objs)\s*[-+?:]?=", data, re.MULTILINE
-            )
+            composite = re.search(rf"^\s*{re.escape(module)}-(?:y|objs)\s*[-+?:]?=", data, re.MULTILINE)
             if sym not in guards and (not guards or composite):
                 delegated.add((sym, module, file))
 
@@ -6570,12 +5896,11 @@ class KernelConfig:
         mapped = {mod.replace("-", "_") for _, mod, _ in direct}
         self.module_map = defaultdict(set)
         self.sources = {}
-        direct.update(
-            row for row in delegated if row[1].replace("-", "_") not in mapped
-        )
+        direct.update(row for row in delegated if row[1].replace("-", "_") not in mapped)
         for sym, module, file in sorted(direct):
             self.module_map[sym].add(module)
             self.sources[sym] = file
+        return self.module_map
 
     def scsi_lowlevel(self, sym):
         path = self.tree / "drivers/scsi/Kconfig"
@@ -6590,9 +5915,7 @@ class KernelConfig:
             return True
         for filename in re.findall(r'^\s*source\s+"([^"]+)"', body, re.MULTILINE):
             child = self.tree / filename
-            if child.is_file() and re.search(
-                pattern, child.read_text(errors="replace"), re.MULTILINE
-            ):
+            if child.is_file() and re.search(pattern, child.read_text(errors="replace"), re.MULTILINE):
                 return True
         return False
 
@@ -6640,21 +5963,12 @@ class KernelConfig:
                 if selector not in blocked:
                     blocked.add(selector)
                     pending.append(selector)
-        candidates = {}
+        candidates: dict[str, tuple[str, str]] = {}
 
         def add(sym, evidence, kind="symbol"):
-            if (
-                sym in blocked
-                or sym in self.protected
-                or sym in self.overrides
-                or not self.prompts[sym]
-            ):
+            if sym in blocked or sym in self.protected or sym in self.overrides or not self.prompts[sym]:
                 return
-            if (
-                o.PLATFORM_DRIVERS == "auto"
-                and self.ecc != "on"
-                and sym in MEMORY_DRIVERS
-            ):
+            if o.PLATFORM_DRIVERS == "auto" and self.ecc != "on" and sym in MEMORY_DRIVERS:
                 return
             if self.types.get(sym) not in ("bool", "tristate"):
                 return
@@ -6674,9 +5988,9 @@ class KernelConfig:
                 add(sym, "detected platform driver parent")
             for sym, reason in drivers.items():
                 add(sym, reason, "module")
-        self.build_module_map()
+        module_map = self.build_module_map()
         mapping, hidden, reported = defaultdict(set), set(), set()
-        for sym, modules in self.module_map.items():
+        for sym, modules in module_map.items():
             if self.types.get(sym) in ("bool", "tristate"):
                 for module in modules:
                     name = module.replace("-", "_")
@@ -6700,13 +6014,9 @@ class KernelConfig:
                 elif name not in reported:
                     reported.add(name)
                     if not matches and name in hidden:
-                        print(
-                            f"    ({name}: hidden Kconfig support, left to its parent/selector options)"
-                        )
+                        print(f"    ({name}: hidden Kconfig support, left to its parent/selector options)")
                     else:
-                        print(
-                            f"    ({name}: no unique visible Kbuild mapping; review manually: {evidence})"
-                        )
+                        print(f"    ({name}: no unique visible Kbuild mapping; review manually: {evidence})")
         if self.detect_initrd() == "on":
             add("BLK_DEV_INITRD", "current boot uses initrd")
         if self.multiple_nodes():
@@ -6725,9 +6035,7 @@ class KernelConfig:
         units = h.children("sys/class/iommu")
         if units or {"DMAR", "IVRS"}.intersection(tables):
             add("IOMMU_SUPPORT", "IOMMU detected")
-        if "DMAR" in tables or any(
-            h.path(f"sys/class/iommu/{u}/intel-iommu").exists() for u in units
-        ):
+        if "DMAR" in tables or any(h.path(f"sys/class/iommu/{u}/intel-iommu").exists() for u in units):
             add("INTEL_IOMMU", "Intel VT-d unit or DMAR table")
         if "IVRS" in tables:
             add("AMD_IOMMU", "AMD IVRS table")
@@ -6755,9 +6063,7 @@ class KernelConfig:
                 print(f"    {evidence} -> CONFIG_{sym}={value} (Kconfig accepted)")
                 self.request(sym, value)
             else:
-                print(
-                    f"    (CONFIG_{sym} unavailable with current dependencies; review manually: {evidence})"
-                )
+                print(f"    (CONFIG_{sym} unavailable with current dependencies; review manually: {evidence})")
         if changed:
             self.refresh()
             self.reassert(())
@@ -6778,21 +6084,17 @@ class KernelConfig:
             check=False,
         )
         if result.returncode or result.stdout.strip() != release:
-            print(
-                f"    (target kernelrelease does not match running kernel {release}; skipping)"
-            )
+            print(f"    (target kernelrelease does not match running kernel {release}; skipping)")
             return
-        self.build_module_map()
+        module_map = self.build_module_map()
         initial = loaded_modules()
-        for sym, modules in self.module_map.items():
+        for sym, modules in module_map.items():
             if self.value(sym) != "m" or len(modules) != 1 or sym in self.protected:
                 continue
             module = next(iter(modules)).replace("-", "_")
             if module in initial or not re.fullmatch(r"[a-zA-Z0-9_]+", module):
                 continue
-            if subprocess.run(
-                ["modinfo", "-k", release, module], capture_output=True, check=False
-            ).returncode:
+            if subprocess.run(["modinfo", "-k", release, module], capture_output=True, check=False).returncode:
                 continue
             print(f"    Probing module: {module}")
             if not probe_module(module, initial):
@@ -6810,9 +6112,7 @@ def loaded_modules():
 def probe_module(module, initial):
     try:
         result = subprocess.run(["modprobe", module], capture_output=True, check=False)
-        return (
-            not result.returncode and Path("/sys/module", module, "initstate").is_file()
-        )
+        return not result.returncode and Path("/sys/module", module, "initstate").is_file()
     finally:
         # Even a failed modprobe can have loaded dependencies.
         for attempt in range(4):
@@ -6820,14 +6120,10 @@ def probe_module(module, initial):
             if set(current) == set(initial):
                 break
             if attempt == 3:
-                raise ValueError(
-                    "Module probe could not restore the original module set; config was not committed"
-                )
+                raise ValueError("Module probe could not restore the original module set; config was not committed")
             for name in reversed(current):
                 if name not in initial:
-                    subprocess.run(
-                        ["modprobe", "-r", name], capture_output=True, check=False
-                    )
+                    subprocess.run(["modprobe", "-r", name], capture_output=True, check=False)
             for name in initial:
                 if name not in current:
                     subprocess.run(["modprobe", name], capture_output=True, check=False)
@@ -6852,18 +6148,12 @@ def main(argv):
         if not (tree / required).is_file() or not os.access(tree / required, os.R_OK):
             raise ValueError(f"Incomplete kernel tree: missing {required} in {tree}")
     if not os.access(tree / "scripts/config", os.X_OK):
-        raise ValueError(
-            "scripts/config must be executable (it is supplied with kernel sources)"
-        )
+        raise ValueError("scripts/config must be executable (it is supplied with kernel sources)")
     original = (tree / (config or ".config")).resolve()
     if not original.is_file() or not os.access(original, os.R_OK):
         raise ValueError(f"Config is not a readable regular file: {original}")
-    if not options.DRY_RUN and not (
-        os.access(original, os.W_OK) and os.access(original.parent, os.W_OK)
-    ):
-        raise ValueError(
-            f"Config and its parent directory must be writable: {original}"
-        )
+    if not options.DRY_RUN and not (os.access(original, os.W_OK) and os.access(original.parent, os.W_OK)):
+        raise ValueError(f"Config and its parent directory must be writable: {original}")
     for name in ("INITRAMFS_CONFIG", "INITRAMFS_IMAGE"):
         value = getattr(options, name)
         if value:

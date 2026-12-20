@@ -1,0 +1,6 @@
+# Enable all standard Markdown rules.
+default: true
+# README.md keeps each paragraph and each option on one line, however long.
+MD013: false
+MD029:
+  style: ordered

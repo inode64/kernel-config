@@ -13,7 +13,6 @@ import bz2
 import json
 import lzma
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
@@ -21,7 +20,8 @@ import subprocess
 import sys
 import tomllib
 import zlib
-
+from pathlib import Path
+from typing import Any
 
 FORMATS = ("gzip", "bzip2", "lzma", "xz", "lzo", "lz4", "zstd")
 MAX_IMAGE = 128 * 1024 * 1024
@@ -33,10 +33,21 @@ MAX_MEMBERS = 256
 # the initramfs loads modules). Levels follow md/level in sysfs.
 ROOT_LAYER_MODULES = {"md": "ugrd.fs.mdraid", "lvm": "ugrd.fs.lvm", "crypt": "ugrd.crypto.cryptsetup"}
 ROOT_LAYER_AUTODETECT = {"md": "autodetect_raid", "lvm": "autodetect_lvm", "crypt": "autodetect_luks"}
-ROOT_LAYER_KCONFIG = {"md": ("BLK_DEV_MD",), "lvm": ("BLK_DEV_DM",), "crypt": ("BLK_DEV_DM", "DM_CRYPT"),
-                      "dm": ("BLK_DEV_DM",)}
-RAID_LEVEL_KCONFIG = {"raid0": "MD_RAID0", "raid1": "MD_RAID1", "raid10": "MD_RAID10", "raid4": "MD_RAID456",
-                      "raid5": "MD_RAID456", "raid6": "MD_RAID456", "linear": "MD_LINEAR"}
+ROOT_LAYER_KCONFIG = {
+    "md": ("BLK_DEV_MD",),
+    "lvm": ("BLK_DEV_DM",),
+    "crypt": ("BLK_DEV_DM", "DM_CRYPT"),
+    "dm": ("BLK_DEV_DM",),
+}
+RAID_LEVEL_KCONFIG = {
+    "raid0": "MD_RAID0",
+    "raid1": "MD_RAID1",
+    "raid10": "MD_RAID10",
+    "raid4": "MD_RAID456",
+    "raid5": "MD_RAID456",
+    "raid6": "MD_RAID456",
+    "linear": "MD_LINEAR",
+}
 MAX_LAYER_DEPTH = 8
 
 # grub-mkconfig writes one of these for every kernel; the initrd line of the
@@ -45,8 +56,10 @@ GRUB_CONFIGS = ("boot/grub/grub.cfg", "boot/grub2/grub.cfg")
 GRUB_LINUX = ("linux", "linux16", "linuxefi")
 GRUB_INITRD = ("initrd", "initrd16", "initrdefi")
 # The early loader looks for these paths in the initrd (arch/x86/kernel/cpu/microcode).
-MICROCODE_FILES = {"kernel/x86/microcode/GenuineIntel.bin": "intel-ucode/",
-                   "kernel/x86/microcode/AuthenticAMD.bin": "amd-ucode/"}
+MICROCODE_FILES = {
+    "kernel/x86/microcode/GenuineIntel.bin": "intel-ucode/",
+    "kernel/x86/microcode/AuthenticAMD.bin": "amd-ucode/",
+}
 
 
 class Unknown(ValueError):
@@ -102,18 +115,18 @@ def scan_cpio(data, offset, names=None):
     """
     start = offset
     for _ in range(1_000_000):
-        header = data[offset:offset + 110]
+        header = data[offset : offset + 110]
         if len(header) != 110 or header[:6] not in (b"070701", b"070702"):
             raise ValueError("invalid/truncated CPIO header")
         try:
-            fields = [int(header[i:i + 8], 16) for i in range(6, 110, 8)]
+            fields = [int(header[i : i + 8], 16) for i in range(6, 110, 8)]
         except ValueError as exc:
             raise ValueError("invalid CPIO length") from exc
         size, namesize = fields[6], fields[11]
         if not 1 <= namesize <= 4096:
             raise ValueError("invalid CPIO filename size")
         name_end = offset + 110 + namesize
-        name = data[offset + 110:name_end]
+        name = data[offset + 110 : name_end]
         if len(name) != namesize or not name.endswith(b"\0"):
             raise ValueError("truncated CPIO filename")
         payload = start + ((name_end - start + 3) & ~3)
@@ -145,7 +158,7 @@ def zstd_frame_end(data, start):
     dictionary_bytes = (0, 1, 2, 4)[descriptor & 3]
     if pos + dictionary_bytes > len(data):
         raise ValueError("truncated ZSTD dictionary ID")
-    if int.from_bytes(data[pos:pos + dictionary_bytes], "little"):
+    if int.from_bytes(data[pos : pos + dictionary_bytes], "little"):
         raise ValueError("ZSTD external dictionaries are not supported for initramfs")
     pos += dictionary_bytes
     flag = descriptor >> 6
@@ -153,7 +166,7 @@ def zstd_frame_end(data, start):
     while True:
         if pos + 3 > len(data):
             raise ValueError("truncated ZSTD block header")
-        block = int.from_bytes(data[pos:pos + 3], "little")
+        block = int.from_bytes(data[pos : pos + 3], "little")
         pos += 3
         kind, size = (block >> 1) & 3, block >> 3
         if kind == 3 or size > 128 * 1024:
@@ -177,7 +190,7 @@ def lz4_frame_end(data, start):
             if not any(data[pos:]):
                 break
             raise ValueError("truncated legacy LZ4 block size")
-        size = int.from_bytes(data[pos:pos + 4], "little")
+        size = int.from_bytes(data[pos : pos + 4], "little")
         if not size:
             break
         pos += 4
@@ -200,7 +213,7 @@ def lzo_frame_end(data, start):
         nonlocal pos
         if pos + count > len(data):
             raise ValueError("truncated LZO frame")
-        value = data[pos:pos + count]
+        value = data[pos : pos + count]
         pos += count
         return value
 
@@ -235,16 +248,18 @@ def inspect_image(path):
     if len(data) > MAX_IMAGE:
         raise Unknown("image exceeds 128 MiB inspection limit")
     offset, expanded = 0, 0
-    members, names = [], []
+    members: list[dict[str, Any]] = []
+    names: list[str] = []
     while offset < len(data):
         if len(members) >= MAX_MEMBERS:
             raise Unknown("image member limit exceeded")
         if data[offset] == 0:
-            offset = re.compile(b"\x00*").match(data, offset).end()
+            # \x00* matches at any offset, if only an empty run.
+            offset = re.compile(b"\x00*").match(data, offset).end()  # type: ignore[union-attr]
             continue
         start = offset
-        head = data[offset:offset + 16]
-        member = {"offset": offset}
+        head = data[offset : offset + 16]
+        member: dict[str, Any] = {"offset": offset}
         if head.startswith((b"070701", b"070702")):
             member["format"] = "none"
             offset = scan_cpio(data, offset, names)
@@ -260,6 +275,9 @@ def inspect_image(path):
             member.update(format="lzo", validation="framing only; payload/checksums not verified")
             offset = lzo_frame_end(data, offset)
         else:
+            # The lzma, zlib and bz2 decompressors share decompress(), eof and
+            # unused_data, but no base class.
+            decoder: Any
             if head.startswith(b"\xfd7zXZ\x00"):
                 if len(head) < 12 or head[6] != 0 or head[7] not in (0, 1):
                     raise ValueError("XZ requires CRC32 or no integrity check; CRC64/SHA256 are unsupported")
@@ -269,7 +287,7 @@ def inspect_image(path):
                 kind, decoder = "gzip", zlib.decompressobj(31)
             elif head.startswith(b"BZh"):
                 kind, decoder = "bzip2", bz2.BZ2Decompressor()
-            elif len(head) >= 13 and head[0] == 0x5d:
+            elif len(head) >= 13 and head[0] == 0x5D:
                 kind, decoder = "lzma", lzma.LZMADecompressor(format=lzma.FORMAT_ALONE, memlimit=MAX_EXPANDED)
             else:
                 raise Unknown(f"unrecognized image member at offset {offset} (UKI/wrappers are not supported)")
@@ -288,7 +306,7 @@ def inspect_image(path):
             pos = 0
             while pos < len(output):
                 if output[pos] == 0:
-                    pos = re.compile(b"\x00*").match(output, pos).end()
+                    pos = re.compile(b"\x00*").match(output, pos).end()  # type: ignore[union-attr]
                 else:
                     pos = scan_cpio(output, pos, names)
             member["validation"] = "decompression and CPIO framing"
@@ -307,7 +325,7 @@ def cpu_microcode_name(root):
         text = (Path(root) / "proc/cpuinfo").read_text(errors="replace")
     except OSError:
         return None
-    fields = {}
+    fields: dict[str, str] = {}
     for line in text.splitlines():
         key, sep, value = line.partition(":")
         if not sep:
@@ -355,7 +373,7 @@ def bootloader_images(root):
             lines = (root / name).read_text(errors="replace").splitlines()
         except OSError:
             continue
-        files = None
+        files: list[str] | None = None
         for line in lines:
             parts = line.split()
             if not parts:
@@ -407,7 +425,7 @@ def ugrd_capabilities(command):
     interpreter = shutil.which(args[0])
     if not interpreter:
         raise Unknown("ugrd Python interpreter is unavailable")
-    probe = '''import importlib.metadata as m, importlib, json
+    probe = """import importlib.metadata as m, importlib, json
 from pathlib import Path
 import tomllib
 d=m.distribution("ugrd")
@@ -418,7 +436,7 @@ def usable(name):
     except ImportError:
         return False
 print(json.dumps({"version":d.version,"default":defaults.get("cpio_compression"),
-                  "xz":usable("lzma"),"zstd":usable("zstandard")}))'''
+                  "xz":usable("lzma"),"zstd":usable("zstandard")}))"""
     result = subprocess.run([interpreter, "-B", "-c", probe], capture_output=True, text=True, timeout=15)
     if result.returncode:
         raise Unknown("cannot inspect ugrd metadata/dependencies in its interpreter")
@@ -450,9 +468,19 @@ class Inspector:
         raise Unknown("no unambiguous generator; select --initramfs-generator explicitly")
 
     def discover(self, generator="auto", config="", image="", compression="auto", boot_images=False):
-        result = {"generator": generator, "source": "", "version": "unknown", "compression": None,
-                  "required_formats": [], "dynamic_formats": [], "needs_initrd": bool(image),
-                  "issues": [], "notes": [], "images": [], "root": None}
+        result = {
+            "generator": generator,
+            "source": "",
+            "version": "unknown",
+            "compression": None,
+            "required_formats": [],
+            "dynamic_formats": [],
+            "needs_initrd": bool(image),
+            "issues": [],
+            "notes": [],
+            "images": [],
+            "root": None,
+        }
         try:
             selected, source = self.generator(generator)
             result.update(generator=selected, source=source)
@@ -522,7 +550,12 @@ class Inspector:
             return
         result["compression"] = value
         if value != "none" and not caps[value]:
-            result["issues"].append({"status": "incompatible", "message": f"ugrd Python lacks {'zstandard' if value == 'zstd' else 'lzma'}; a compressor executable is not sufficient"})
+            result["issues"].append(
+                {
+                    "status": "incompatible",
+                    "message": f"ugrd Python lacks {'zstandard' if value == 'zstd' else 'lzma'}; a compressor executable is not sufficient",
+                }
+            )
 
     def genkernel(self, result, config, compression):
         share = self.path("/usr/share/genkernel")
@@ -574,7 +607,9 @@ class Inspector:
             supported.add(fmt)
             if not self.which(command[0]):
                 continue
-            if fmt == "xz" and not any(arg in ("--check=crc32", "--check=none", "-Ccrc32", "-Cnone") for arg in command):
+            if fmt == "xz" and not any(
+                arg in ("--check=crc32", "--check=none", "-Ccrc32", "-Cnone") for arg in command
+            ):
                 if value in (fmt, "best", "fastest"):
                     raise Unknown("genkernel XZ command does not explicitly use CRC32/none")
                 continue
@@ -585,11 +620,15 @@ class Inspector:
             available.add(fmt)
         if value in ("best", "fastest"):
             result["dynamic_formats"] = sorted(available)
-            result["notes"].append(f"{value}: genkernel selects among installed compressors whose RD_* is enabled in the final config")
+            result["notes"].append(
+                f"{value}: genkernel selects among installed compressors whose RD_* is enabled in the final config"
+            )
             if not available:
                 result["issues"].append({"status": "incompatible", "message": "no available genkernel compressors"})
         elif value not in supported or value not in available:
-            result["issues"].append({"status": "incompatible", "message": f"genkernel compressor unsupported or unavailable: {value}"})
+            result["issues"].append(
+                {"status": "incompatible", "message": f"genkernel compressor unsupported or unavailable: {value}"}
+            )
 
     # Root device coverage. Everything is read through self.path() from
     # /proc and /sys; no blkid/mdadm/lvm subprocess is run.
@@ -616,7 +655,9 @@ class Inspector:
             result["notes"].append("Root coverage not checked: no / mount in /proc/self/mountinfo")
             return None
         if not source.startswith("/dev/"):
-            result["notes"].append(f"Root coverage not checked: root source {source} is not a single block device (btrfs multi-device, zfs, nfs, rootfs)")
+            result["notes"].append(
+                f"Root coverage not checked: root source {source} is not a single block device (btrfs multi-device, zfs, nfs, rootfs)"
+            )
             return None
         return source
 
@@ -648,9 +689,15 @@ class Inspector:
             return []
         layers = []
         if (device / "md").is_dir():
-            layers.append({"type": "md", "name": name, "level": self.read_attr(device / "md/level"),
-                           "metadata": self.read_attr(device / "md/metadata_version"),
-                           "uuid": self.read_attr(device / "md/uuid")})
+            layers.append(
+                {
+                    "type": "md",
+                    "name": name,
+                    "level": self.read_attr(device / "md/level"),
+                    "metadata": self.read_attr(device / "md/metadata_version"),
+                    "uuid": self.read_attr(device / "md/uuid"),
+                }
+            )
         elif (device / "dm/uuid").is_file():
             uuid = self.read_attr(device / "dm/uuid")
             kind = "lvm" if uuid.startswith("LVM-") else "crypt" if uuid.startswith("CRYPT-") else "dm"
@@ -666,11 +713,11 @@ class Inspector:
 
     def other_md_arrays(self, exclude):
         """Active md arrays (md/level set) that are not part of the root device chain."""
-        names = []
-        for device in sorted(self.path("/sys/class/block").glob("md*")):
-            if device.name not in exclude and (device / "md").is_dir() and self.read_attr(device / "md/level"):
-                names.append(device.name)
-        return names
+        return [
+            device.name
+            for device in sorted(self.path("/sys/class/block").glob("md*"))
+            if device.name not in exclude and (device / "md").is_dir() and self.read_attr(device / "md/level")
+        ]
 
     def mdadm_conf_lists(self, uuid, settings):
         """Whether the initramfs mdadm.conf will name the root array (ugrd copies the host file)."""
@@ -700,32 +747,44 @@ class Inspector:
             return
         layers = self.block_layers(name)
         md_layers = [layer for layer in layers if layer["type"] == "md"]
-        root = {"source": source, "layers": layers, "modules": {}, "mdadm_conf": "n/a",
-                "other_md": self.other_md_arrays({layer["name"] for layer in md_layers}) if md_layers else []}
+        root = {
+            "source": source,
+            "layers": layers,
+            "modules": {},
+            "mdadm_conf": "n/a",
+            "other_md": self.other_md_arrays({layer["name"] for layer in md_layers}) if md_layers else [],
+        }
         result["root"] = root
         if generator != "ugrd":
             if layers:
-                result["notes"].append(f"Root coverage is informational for genkernel: root {source} is {describe_layers(layers)}; "
-                                       "make sure the matching --mdadm/--lvm/--luks options are used")
+                result["notes"].append(
+                    f"Root coverage is informational for genkernel: root {source} is {describe_layers(layers)}; "
+                    "make sure the matching --mdadm/--lvm/--luks options are used"
+                )
             return
         modules = settings.get("modules", [])
         modules = [modules] if isinstance(modules, str) else list(modules)
         config = result.get("config", "/etc/ugrd/config.toml")
-        reasons = {"md": "ugrd 2.x's virtual-block autodetection is written for device-mapper nodes; a root "
-                         "mounted directly from /dev/mdN stops at 'No device mapper name found' and never reaches "
-                         "the linux_raid_member check that would enable the module, so the initramfs ships "
-                         "without mdadm",
-                   "lvm": "ugrd only adds it through device-mapper autodetection of the root, which "
-                          "this configuration turns off",
-                   "crypt": "ugrd only adds it through device-mapper autodetection of the root, which "
-                            "this configuration turns off"}
+        reasons = {
+            "md": "ugrd 2.x's virtual-block autodetection is written for device-mapper nodes; a root "
+            "mounted directly from /dev/mdN stops at 'No device mapper name found' and never reaches "
+            "the linux_raid_member check that would enable the module, so the initramfs ships "
+            "without mdadm",
+            "lvm": "ugrd only adds it through device-mapper autodetection of the root, which "
+            "this configuration turns off",
+            "crypt": "ugrd only adds it through device-mapper autodetection of the root, which "
+            "this configuration turns off",
+        }
         # On a device-mapper root, ugrd 2.x's _autodetect_dm follows the slaves
         # recursively and enables the module of every LVM2_member, linux_raid_member
         # and crypto_LUKS layer it meets (an LV on md gets ugrd.fs.lvm and
         # ugrd.fs.mdraid). hostonly, autodetect_dm or the layer's switch set to
         # false turns that off; a root mounted from /dev/mdN is not covered (above).
-        dm_root = bool(layers) and layers[0]["type"] in ("lvm", "crypt", "dm") and all(
-            settings.get(key, True) is not False for key in ("hostonly", "autodetect_dm"))
+        dm_root = (
+            bool(layers)
+            and layers[0]["type"] in ("lvm", "crypt", "dm")
+            and all(settings.get(key, True) is not False for key in ("hostonly", "autodetect_dm"))
+        )
         for layer in layers:
             module = ROOT_LAYER_MODULES.get(layer["type"])
             if not module:
@@ -735,15 +794,30 @@ class Inspector:
                 root["modules"][module] = "listed"
             elif dm_root and settings.get(switch, True) is not False:
                 root["modules"][module] = "autodetected"
-                result["issues"].append({"status": "warning", "message": f"ugrd root coverage: {module} is not listed in modules of {config}; ugrd 2.x adds it through device-mapper autodetection of the root ({switch}), listing it keeps the image independent of that detection"})
+                result["issues"].append(
+                    {
+                        "status": "warning",
+                        "message": f"ugrd root coverage: {module} is not listed in modules of {config}; ugrd 2.x adds it through device-mapper autodetection of the root ({switch}), listing it keeps the image independent of that detection",
+                    }
+                )
             else:
                 root["modules"][module] = "missing"
-                result["issues"].append({"status": "incompatible", "message": f"ugrd root coverage: {module} is not listed in modules of {config}; {reasons[layer['type']]}"})
+                result["issues"].append(
+                    {
+                        "status": "incompatible",
+                        "message": f"ugrd root coverage: {module} is not listed in modules of {config}; {reasons[layer['type']]}",
+                    }
+                )
         if md_layers and root["other_md"]:
             covered = self.mdadm_conf_lists(md_layers[0]["uuid"], settings)
             root["mdadm_conf"] = "covered" if covered else "not covered"
             if not covered:
-                result["issues"].append({"status": "warning", "message": f"other md arrays present ({', '.join(root['other_md'])}); /etc/mdadm.conf (copied by ugrd.fs.mdraid) has no ARRAY entry for the root array, so mdadm --assemble --scan depends on scanning every member at boot (a slow USB member can leave another array half assembled)"})
+                result["issues"].append(
+                    {
+                        "status": "warning",
+                        "message": f"other md arrays present ({', '.join(root['other_md'])}); /etc/mdadm.conf (copied by ugrd.fs.mdraid) has no ARRAY entry for the root array, so mdadm --assemble --scan depends on scanning every member at boot (a slow USB member can leave another array half assembled)",
+                    }
+                )
 
 
 def describe_layers(layers):
@@ -764,30 +838,48 @@ def evaluate(evidence, values):
     issues = list(evidence["issues"])
     if evidence["needs_initrd"] and values.get("BLK_DEV_INITRD") != "y":
         issues.append({"status": "incompatible", "message": "CONFIG_BLK_DEV_INITRD must be y"})
-    for fmt in evidence["required_formats"]:
-        if values.get("RD_" + fmt.upper()) != "y":
-            issues.append({"status": "incompatible", "message": f"CONFIG_RD_{fmt.upper()} must be built in (=y)"})
+    issues.extend(
+        {"status": "incompatible", "message": f"CONFIG_RD_{fmt.upper()} must be built in (=y)"}
+        for fmt in evidence["required_formats"]
+        if values.get("RD_" + fmt.upper()) != "y"
+    )
     # Built-in microcode wins: the early loader reads the initrd only when
     # EXTRA_FIRMWARE has no blob for the CPU (get_microcode_blob, find_blobs_in_containers).
     blob = evidence.get("cpu_microcode")
     if blob and blob in values.get("EXTRA_FIRMWARE", "").strip('"').split():
-        for image in evidence["images"]:
-            if any(blob.startswith(prefix) for prefix in image.get("microcode", ())):
-                issues.append({"status": "warning", "message": (
+        issues.extend(
+            {
+                "status": "warning",
+                "message": (
                     f"CONFIG_EXTRA_FIRMWARE builds in {blob}: the kernel uses it and ignores the microcode in "
-                    f"{image['path']}, so a microcode update needs a kernel rebuild")})
+                    f"{image['path']}, so a microcode update needs a kernel rebuild"
+                ),
+            }
+            for image in evidence["images"]
+            if any(blob.startswith(prefix) for prefix in image.get("microcode", ()))
+        )
     candidates = [fmt for fmt in evidence["dynamic_formats"] if values.get("RD_" + fmt.upper()) == "y"]
     if evidence["dynamic_formats"] and not candidates:
-        issues.append({"status": "incompatible", "message": "genkernel best/fastest has no compressor with a built-in decoder; choose a format explicitly"})
+        issues.append(
+            {
+                "status": "incompatible",
+                "message": "genkernel best/fastest has no compressor with a built-in decoder; choose a format explicitly",
+            }
+        )
     root = evidence.get("root") or {}
     for layer in root.get("layers", []):
         symbols = list(ROOT_LAYER_KCONFIG.get(layer["type"], ()))
         if layer["type"] == "md" and layer.get("level") in RAID_LEVEL_KCONFIG:
             symbols.append(RAID_LEVEL_KCONFIG[layer["level"]])
         detail = layer.get("level") or layer.get("name") or layer["type"]
-        for symbol in symbols:
-            if values.get(symbol) not in ("y", "m"):
-                issues.append({"status": "incompatible", "message": f"CONFIG_{symbol} must be y or m for the root device ({root['source']} {detail})"})
+        issues.extend(
+            {
+                "status": "incompatible",
+                "message": f"CONFIG_{symbol} must be y or m for the root device ({root['source']} {detail})",
+            }
+            for symbol in symbols
+            if values.get(symbol) not in ("y", "m")
+        )
     status = "compatible" if evidence["needs_initrd"] else "not checked"
     blocking = [i for i in issues if i["status"] != "warning"]
     if blocking:
@@ -812,14 +904,24 @@ def render(result, values):
         if root["other_md"]:
             print(f"    Other md arrays: {', '.join(root['other_md'])} (mdadm.conf: {root['mdadm_conf']})")
     for image in result["images"]:
-        extra = f"; early microcode: {', '.join(p.rstrip('/') for p in image['microcode'])}" if image.get("microcode") else ""
+        extra = (
+            f"; early microcode: {', '.join(p.rstrip('/') for p in image['microcode'])}"
+            if image.get("microcode")
+            else ""
+        )
         print(f"  Image: {image['path']} ({image.get('origin', 'supplied image')}{extra})")
         for member in image["members"]:
-            print(f"    offset={member['offset']} format={member['format']} {member.get('check', '')} {member.get('validation', '')}")
+            print(
+                f"    offset={member['offset']} format={member['format']} {member.get('check', '')} {member.get('validation', '')}"
+            )
     if result["eligible_formats"]:
         print("  Eligible genkernel formats: " + ", ".join(result["eligible_formats"]))
-    for prefix, title in (("KERNEL_", "Kernel image"), ("RD_", "Initramfs decoders"),
-                          ("MODULE_COMPRESS_", "Modules"), ("FW_LOADER_COMPRESS_", "Firmware decoders")):
+    for prefix, title in (
+        ("KERNEL_", "Kernel image"),
+        ("RD_", "Initramfs decoders"),
+        ("MODULE_COMPRESS_", "Modules"),
+        ("FW_LOADER_COMPRESS_", "Firmware decoders"),
+    ):
         formats = [fmt for fmt in FORMATS if values.get(prefix + fmt.upper()) == "y"]
         print(f"  {title}: {', '.join(formats) or 'none selected'}")
     for issue in result["issues"]:
@@ -837,10 +939,16 @@ def main():
     parser.add_argument("--image", default="")
     parser.add_argument("--compression", default="auto", choices=("auto", "none", "best", "fastest", *FORMATS))
     parser.add_argument("--kernel-config")
-    parser.add_argument("--host-root", default="/",
-                        help="root of the host whose /etc, /boot, /proc and /sys are inspected (discover and bootloader phases)")
-    parser.add_argument("--bootloader-images", action="store_true",
-                        help="also inspect the initrd files GRUB loads with the running kernel (discover phase)")
+    parser.add_argument(
+        "--host-root",
+        default="/",
+        help="root of the host whose /etc, /boot, /proc and /sys are inspected (discover and bootloader phases)",
+    )
+    parser.add_argument(
+        "--bootloader-images",
+        action="store_true",
+        help="also inspect the initrd files GRUB loads with the running kernel (discover phase)",
+    )
     args = parser.parse_args()
     if args.phase == "bootloader":
         for path in bootloader_images(Path(args.host_root))[0]:
@@ -848,8 +956,13 @@ def main():
         return 0
     if args.phase == "discover":
         inspector = Inspector(Path(args.host_root))
-        print(json.dumps(inspector.discover(args.generator, args.producer_config, args.image, args.compression,
-                                            args.bootloader_images)))
+        print(
+            json.dumps(
+                inspector.discover(
+                    args.generator, args.producer_config, args.image, args.compression, args.bootloader_images
+                )
+            )
+        )
         return 0
     evidence = json.load(sys.stdin)
     if args.phase == "requirements":

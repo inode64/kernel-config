@@ -11,8 +11,13 @@ from hardware_detect import Host, discover, memory_ecc, serial_ports
 
 def serial_host(root):
     """Complete native ACPI inventory with no UART and a USB ACM peripheral."""
-    for directory in ("sys/class/tty/tty0", "sys/class/tty/ttyACM0", "sys/bus/pci/devices",
-                      "sys/bus/pnp/devices", "sys/firmware/acpi/tables"):
+    for directory in (
+        "sys/class/tty/tty0",
+        "sys/class/tty/ttyACM0",
+        "sys/bus/pci/devices",
+        "sys/bus/pnp/devices",
+        "sys/firmware/acpi/tables",
+    ):
         (root / directory).mkdir(parents=True, exist_ok=True)
     for path, value in {
         "proc/cmdline": "root=/dev/test console=tty0\n",
@@ -41,8 +46,8 @@ def memory_table(correction=6, total=72, data=64, sizes=(0x4000, 0), handle=1, s
         dimm[:2] = bytes((17, len(dimm)))
         dimm[2:4] = (handle + index + 1).to_bytes(2, "little")
         dimm[4:6] = handle.to_bytes(2, "little")
-        dimm[8:10] = (total if size else 0xffff).to_bytes(2, "little")
-        dimm[10:12] = (data if size else 0xffff).to_bytes(2, "little")
+        dimm[8:10] = (total if size else 0xFFFF).to_bytes(2, "little")
+        dimm[10:12] = (data if size else 0xFFFF).to_bytes(2, "little")
         dimm[12:14] = size.to_bytes(2, "little")
         records += bytes(dimm) + b"fixture DIMM\0\0"
     return records
@@ -134,8 +139,14 @@ class HardwareTests(unittest.TestCase):
 
     def test_serial_console_debug_arguments_and_serdev_keep_support(self):
         source = self.serial_fixture()
-        for cmdline in ("earlycon", "earlycon=uart8250,io,0x3f8", "earlyprintk=serial",
-                        "kgdboc=ttyS0", "console=hvc0", "console=ttyUSB0"):
+        for cmdline in (
+            "earlycon",
+            "earlycon=uart8250,io,0x3f8",
+            "earlyprintk=serial",
+            "kgdboc=ttyS0",
+            "console=hvc0",
+            "console=ttyUSB0",
+        ):
             self.write("proc/cmdline", cmdline)
             self.assertEqual(serial_ports(self.host, source)[0], "on", cmdline)
         serial_host(self.root)
@@ -144,8 +155,14 @@ class HardwareTests(unittest.TestCase):
 
     def test_serial_incomplete_inventory_and_guests_never_prune(self):
         source = self.serial_fixture()
-        for path in ("proc/consoles", "proc/cmdline", "sys/class/dmi/id/product_name",
-                     "sys/bus/pnp/devices", "sys/bus/pci/devices", "sys/class/tty"):
+        for path in (
+            "proc/consoles",
+            "proc/cmdline",
+            "sys/class/dmi/id/product_name",
+            "sys/bus/pnp/devices",
+            "sys/bus/pci/devices",
+            "sys/class/tty",
+        ):
             with self.subTest(path=path):
                 target = self.root / path
                 backup = target.with_name(target.name + ".saved")
@@ -184,18 +201,24 @@ class HardwareTests(unittest.TestCase):
 
     def test_memory_missing_unknown_conflicting_and_empty_are_not_non_ecc(self):
         self.assertEqual(memory_ecc(self.host)[0], "unknown")
-        for kwargs in ({"correction": 3}, {"total": 64}, {"total": 0xffff},
-                       {"data": 0}, {"correction": 4}, {"correction": 2},
-                       {"sizes": (0, 0)}, {"sizes": (0xffff,)},
-                       {"correction": 3, "total": 64, "slots": 3}):
+        for kwargs in (
+            {"correction": 3},
+            {"total": 64},
+            {"total": 0xFFFF},
+            {"data": 0},
+            {"correction": 4},
+            {"correction": 2},
+            {"sizes": (0, 0)},
+            {"sizes": (0xFFFF,)},
+            {"correction": 3, "total": 64, "slots": 3},
+        ):
             with self.subTest(kwargs=kwargs):
                 self.set_memory(memory_table(**kwargs))
                 self.assertEqual(memory_ecc(self.host)[0], "unknown")
 
     def test_memory_corrupt_and_partial_tables_do_not_prune(self):
         valid = memory_table(correction=3, total=64)
-        for table in (valid[:-1], valid[:10], b"\x10\x02\0\0", valid + b"\x11",
-                      valid + valid, valid[0x19:]):
+        for table in (valid[:-1], valid[:10], b"\x10\x02\0\0", valid + b"\x11", valid + valid, valid[0x19:]):
             with self.subTest(table=table[:8]):
                 self.set_memory(table)
                 self.assertEqual(memory_ecc(self.host)[0], "unknown")
@@ -236,15 +259,25 @@ class HardwareTests(unittest.TestCase):
 
     def test_aliases_builtin_bound_drivers_and_ambiguity(self):
         self.write("proc/sys/kernel/osrelease", "test-kernel\n")
-        self.write("lib/modules/test-kernel/modules.alias", "alias pci:v1234* first\nalias pci:v1234* second\nalias usb:xyz* usb_net\n")
-        self.write("lib/modules/test-kernel/modules.builtin.modinfo", "tpm_crb.alias=acpi*:MSFT0101:*\0tpm_crb.license=GPL\0")
+        self.write(
+            "lib/modules/test-kernel/modules.alias",
+            "alias pci:v1234* first\nalias pci:v1234* second\nalias usb:xyz* usb_net\n",
+        )
+        self.write(
+            "lib/modules/test-kernel/modules.builtin.modinfo", "tpm_crb.alias=acpi*:MSFT0101:*\0tpm_crb.license=GPL\0"
+        )
         self.write("sys/bus/pci/devices/one/modalias", "pci:v1234d5678\n")
         self.write("sys/bus/usb/devices/two/modalias", "usb:xyz0001\n")
         self.write("sys/bus/acpi/devices/three/uevent", "MODALIAS=acpi:MSFT0101:\n")
         self.link("sys/bus/pci/devices/four/driver", "/sys/bus/pci/drivers/bound")
         self.link("sys/bus/pci/drivers/bound/module", "/sys/module/real_module")
         facts = self.facts()
-        for fact in (("notice", "ambiguous-alias"), ("module", "usb_net"), ("builtin", "tpm_crb"), ("module", "real_module")):
+        for fact in (
+            ("notice", "ambiguous-alias"),
+            ("module", "usb_net"),
+            ("builtin", "tpm_crb"),
+            ("module", "real_module"),
+        ):
             self.assertIn(fact, facts)
         self.assertNotIn(("module", "first"), facts)
         self.assertNotIn(("module", "second"), facts)
@@ -302,8 +335,7 @@ class HardwareTests(unittest.TestCase):
                 self.assertIn(("symbol", "PCI"), facts)
                 self.assertIn(("symbol", "PCI_MSI"), facts)
                 self.assertIn(("notice", "ahci-no-attached-device"), facts)
-                for kind, name in (("symbol", "SATA_AHCI"), ("module", "ahci"),
-                                   ("builtin", "ahci"), ("symbol", "ATA")):
+                for kind, name in (("symbol", "SATA_AHCI"), ("module", "ahci"), ("builtin", "ahci"), ("symbol", "ATA")):
                     self.assertNotIn((kind, name), facts)
 
     def test_ahci_with_unmounted_block_device_is_required(self):
@@ -357,42 +389,58 @@ class HardwareTests(unittest.TestCase):
         self.write("sys/bus/pci/devices/0000:02:00.0/class", "0x080501\n")
         self.write("sys/bus/pci/devices/0000:03:00.0/class", "0x040300\n")
         self.write("sys/bus/pci/devices/0000:04:00.0/class", "0x0c0010\n")
-        for idx, (cls, sub, proto) in enumerate((
-            ("01", "01", "00"),
-            ("0e", "01", "00"),
-            ("02", "02", "01"),
-            ("02", "06", "00"),
-            ("02", "0d", "00"),
-            ("e0", "01", "01"),
-        )):
+        for idx, (cls, sub, proto) in enumerate(
+            (
+                ("01", "01", "00"),
+                ("0e", "01", "00"),
+                ("02", "02", "01"),
+                ("02", "06", "00"),
+                ("02", "0d", "00"),
+                ("e0", "01", "01"),
+            )
+        ):
             self.write(f"sys/bus/usb/devices/1-{idx}:1.0/bInterfaceClass", cls + "\n")
             self.write(f"sys/bus/usb/devices/1-{idx}:1.0/bInterfaceSubClass", sub + "\n")
             self.write(f"sys/bus/usb/devices/1-{idx}:1.0/bInterfaceProtocol", proto + "\n")
         self.write("sys/bus/scsi/devices/1:0:0:0/type", "1\n")
-        for idx, uuid in enumerate((
-            "mpath-36001405test",
-            "INTEGRITY-test",
-            "LVM-vg-tpool",
-            "LVM-vg-cpool",
-            "LVM-vg-cow",
-            "LVM-vg-wcache",
-            "LVM-vg-vdo",
-            "LVM-vg-rimage_0",
-        )):
+        for idx, uuid in enumerate(
+            (
+                "mpath-36001405test",
+                "INTEGRITY-test",
+                "LVM-vg-tpool",
+                "LVM-vg-cpool",
+                "LVM-vg-cow",
+                "LVM-vg-wcache",
+                "LVM-vg-vdo",
+                "LVM-vg-rimage_0",
+            )
+        ):
             self.write(f"sys/class/block/dm-{idx}/dm/uuid", uuid + "\n")
         facts = self.facts()
         for name in ("USB4", "MMC_SDHCI_PCI", "MMC_BLOCK", "SND_HDA_INTEL", "FIREWIRE_OHCI"):
             self.assertIn(("symbol", name), facts)
-        for name in ("SND_USB_AUDIO", "USB_VIDEO_CLASS", "USB_ACM", "USB_NET_CDCETHER",
-                     "USB_NET_CDC_NCM", "BT_HCIBTUSB", "CHR_DEV_ST",
-                     "DM_MULTIPATH", "DM_INTEGRITY", "DM_THIN_PROVISIONING", "DM_CACHE",
-                     "DM_SNAPSHOT", "DM_WRITECACHE", "DM_VDO", "DM_RAID"):
+        for name in (
+            "SND_USB_AUDIO",
+            "USB_VIDEO_CLASS",
+            "USB_ACM",
+            "USB_NET_CDCETHER",
+            "USB_NET_CDC_NCM",
+            "BT_HCIBTUSB",
+            "CHR_DEV_ST",
+            "DM_MULTIPATH",
+            "DM_INTEGRITY",
+            "DM_THIN_PROVISIONING",
+            "DM_CACHE",
+            "DM_SNAPSHOT",
+            "DM_WRITECACHE",
+            "DM_VDO",
+            "DM_RAID",
+        ):
             self.assertIn(("modsymbol", name), facts)
 
     def test_hwmon_i2c_mdio_pcie_services_and_core_drivers(self):
         self.write("proc/sys/kernel/osrelease", "test-kernel\n")
-        self.write("lib/modules/test-kernel/modules.alias",
-                   "alias mdio:0000000000011100110010000100???? realtek\n")
+        self.write("lib/modules/test-kernel/modules.alias", "alias mdio:0000000000011100110010000100???? realtek\n")
         self.write("sys/class/hwmon/hwmon0/name", "drivetemp\n")
         self.write("sys/class/hwmon/hwmon1/name", "nvme\n")
         self.write("sys/bus/i2c/devices/0-0050/name", "spd5118\n")
@@ -402,17 +450,25 @@ class HardwareTests(unittest.TestCase):
         self.write("sys/bus/mdio_bus/devices/phy0/phy_id", "0x001cc840\n")
         self.link("sys/bus/mdio_bus/devices/phy0/driver", "/sys/bus/mdio_bus/drivers/Realtek Internal NBASE-T PHY")
         for idx, drv in enumerate(("pcie_pme", "aer", "dpc", "pciehp", "pcie_bwctrl")):
-            self.link(f"sys/bus/pci_express/devices/0000:00:01.0:pcie00{idx}/driver",
-                      f"/sys/bus/pci_express/drivers/{drv}")
+            self.link(
+                f"sys/bus/pci_express/devices/0000:00:01.0:pcie00{idx}/driver", f"/sys/bus/pci_express/drivers/{drv}"
+            )
         self.link("sys/bus/platform/devices/alarmtimer.0.auto/driver", "/sys/bus/platform/drivers/alarmtimer")
         self.link("sys/bus/faux/devices/microcode/driver", "/sys/bus/faux/drivers/faux_driver")
         facts = self.facts()
         for fact in (
-            ("modsymbol", "SENSORS_DRIVETEMP"), ("symbol", "NVME_HWMON"),
-            ("modsymbol", "SENSORS_SPD5118"), ("modsymbol", "SENSORS_JC42"),
-            ("modsymbol", "EEPROM_EE1004"), ("symbol", "PHYLIB"), ("module", "realtek"),
-            ("symbol", "PCIEPORTBUS"), ("symbol", "PCIE_PME"), ("symbol", "PCIEAER"),
-            ("symbol", "PCIE_DPC"), ("symbol", "HOTPLUG_PCI_PCIE"),
+            ("modsymbol", "SENSORS_DRIVETEMP"),
+            ("symbol", "NVME_HWMON"),
+            ("modsymbol", "SENSORS_SPD5118"),
+            ("modsymbol", "SENSORS_JC42"),
+            ("modsymbol", "EEPROM_EE1004"),
+            ("symbol", "PHYLIB"),
+            ("module", "realtek"),
+            ("symbol", "PCIEPORTBUS"),
+            ("symbol", "PCIE_PME"),
+            ("symbol", "PCIEAER"),
+            ("symbol", "PCIE_DPC"),
+            ("symbol", "HOTPLUG_PCI_PCIE"),
         ):
             self.assertIn(fact, facts)
         for skipped in ("alarmtimer", "faux_driver", "pcie_pme", "pcie_bwctrl"):
@@ -422,17 +478,23 @@ class HardwareTests(unittest.TestCase):
 
     def test_acpi_filtering_input_multicast_hid_fallback_and_deduplication(self):
         self.write("proc/sys/kernel/osrelease", "test-kernel\n")
-        self.write("lib/modules/test-kernel/modules.alias", "\n".join((
-            "alias acpi*:MSFT0101:* tpm_crb",
-            "alias acpi*:MSFT0101:* tpm_tis",
-            "alias input:* evdev",
-            "alias input:* input_leds",
-            "alias input:* keyboard",
-            "alias hid:* hid_generic",
-            "alias hid:b0003g*v0000046Dp0000C52B hid_logitech_dj",
-            "alias cpu:x86* kvm_amd",
-            "alias cpu:x86* rapl",
-        )) + "\n")
+        self.write(
+            "lib/modules/test-kernel/modules.alias",
+            "\n".join(
+                (
+                    "alias acpi*:MSFT0101:* tpm_crb",
+                    "alias acpi*:MSFT0101:* tpm_tis",
+                    "alias input:* evdev",
+                    "alias input:* input_leds",
+                    "alias input:* keyboard",
+                    "alias hid:* hid_generic",
+                    "alias hid:b0003g*v0000046Dp0000C52B hid_logitech_dj",
+                    "alias cpu:x86* kvm_amd",
+                    "alias cpu:x86* rapl",
+                )
+            )
+            + "\n",
+        )
         # Disabled ACPI device is ignored.
         self.write("sys/bus/acpi/devices/DISABLED:00/status", "0\n")
         self.write("sys/bus/acpi/devices/DISABLED:00/modalias", "acpi:DISABLED:\n")
@@ -459,8 +521,12 @@ class HardwareTests(unittest.TestCase):
             self.write(f"sys/bus/cpu/devices/cpu{cpu}/modalias", "cpu:x86test\n")
         facts = discover(self.host)
         pairs = {(k, v) for k, v, _ in facts}
-        for fact in (("module", "tpm_crb"), ("module", "evdev"), ("module", "input_leds"),
-                     ("module", "hid_logitech_dj")):
+        for fact in (
+            ("module", "tpm_crb"),
+            ("module", "evdev"),
+            ("module", "input_leds"),
+            ("module", "hid_logitech_dj"),
+        ):
             self.assertIn(fact, pairs)
         self.assertNotIn(("notice", "unresolved-alias"), pairs)
         # Processor and generic containers stay structural even when the
@@ -475,30 +541,40 @@ class HardwareTests(unittest.TestCase):
         self.assertIn("kvm_amd rapl", ambiguous[0])
 
     def test_mounted_filesystems_and_vfat_nls_from_mountinfo(self):
-        self.write("proc/self/mountinfo", "\n".join((
-            "26 2 8:1 / / rw,noatime - ext4 /dev/sda1 rw",
-            "27 26 8:2 / /efi rw - vfat /dev/sda2 rw,codepage=850,iocharset=iso8859-15,utf8",
-            "28 26 8:3 / /home rw - btrfs /dev/sda3 rw",
-            "29 26 0:40 / /srv rw - nfs4 192.0.2.1:/srv rw,vers=4.2",
-            "30 26 0:41 / /run/user/1000/doc rw - fuse.portal portal rw",
-        )) + "\n")
+        self.write(
+            "proc/self/mountinfo",
+            "\n".join(
+                (
+                    "26 2 8:1 / / rw,noatime - ext4 /dev/sda1 rw",
+                    "27 26 8:2 / /efi rw - vfat /dev/sda2 rw,codepage=850,iocharset=iso8859-15,utf8",
+                    "28 26 8:3 / /home rw - btrfs /dev/sda3 rw",
+                    "29 26 0:40 / /srv rw - nfs4 192.0.2.1:/srv rw,vers=4.2",
+                    "30 26 0:41 / /run/user/1000/doc rw - fuse.portal portal rw",
+                )
+            )
+            + "\n",
+        )
         facts = self.facts()
         for fact in (
-            ("symbol", "EXT4_FS"), ("symbol", "VFAT_FS"),
-            ("symbol", "NLS"), ("modsymbol", "NLS_CODEPAGE_850"),
-            ("modsymbol", "NLS_ISO8859_15"), ("modsymbol", "NLS_UTF8"),
-            ("modsymbol", "BTRFS_FS"), ("symbol", "NETWORK_FILESYSTEMS"),
-            ("modsymbol", "NFS_FS"), ("modsymbol", "NFS_V4"), ("symbol", "NFS_V4_2"),
+            ("symbol", "EXT4_FS"),
+            ("symbol", "VFAT_FS"),
+            ("symbol", "NLS"),
+            ("modsymbol", "NLS_CODEPAGE_850"),
+            ("modsymbol", "NLS_ISO8859_15"),
+            ("modsymbol", "NLS_UTF8"),
+            ("modsymbol", "BTRFS_FS"),
+            ("symbol", "NETWORK_FILESYSTEMS"),
+            ("modsymbol", "NFS_FS"),
+            ("modsymbol", "NFS_V4"),
+            ("symbol", "NFS_V4_2"),
             ("modsymbol", "FUSE_FS"),
         ):
             self.assertIn(fact, facts)
 
     def test_nfs4_mounts_request_minor_version_dependencies(self):
-        for version, required in (("4.0", set()), ("4.1", {"NFS_V4_1"}),
-                                  ("4.2", {"NFS_V4_1", "NFS_V4_2"})):
+        for version, required in (("4.0", set()), ("4.1", {"NFS_V4_1"}), ("4.2", {"NFS_V4_1", "NFS_V4_2"})):
             with self.subTest(version=version):
-                self.write("proc/self/mountinfo",
-                           f"29 26 0:40 / /srv rw - nfs4 192.0.2.1:/srv rw,vers={version}\n")
+                self.write("proc/self/mountinfo", f"29 26 0:40 / /srv rw - nfs4 192.0.2.1:/srv rw,vers={version}\n")
                 facts = self.facts()
                 for symbol in ("NFS_V4_1", "NFS_V4_2"):
                     self.assertEqual(("symbol", symbol) in facts, symbol in required)
@@ -522,8 +598,16 @@ class HardwareTests(unittest.TestCase):
         facts = {(kind, value) for kind, value, _ in raw}
         for sym in ("POWERCAP", "PCI", "THERMAL", "ACPI", "ACPI_PROCESSOR", "INPUT"):
             self.assertIn(("symbol", sym), facts)
-        for mod in ("INTEL_RAPL", "INTEL_RAPL_TPMI", "PROC_THERMAL_MMIO_RAPL",
-                    "ACPI_AC", "ACPI_BATTERY", "ACPI_FAN", "ACPI_BUTTON", "ACPI_THERMAL"):
+        for mod in (
+            "INTEL_RAPL",
+            "INTEL_RAPL_TPMI",
+            "PROC_THERMAL_MMIO_RAPL",
+            "ACPI_AC",
+            "ACPI_BATTERY",
+            "ACPI_FAN",
+            "ACPI_BUTTON",
+            "ACPI_THERMAL",
+        ):
             self.assertIn(("modsymbol", mod), facts)
         self.assertFalse(any(kind == "notice" and value == "unresolved-alias" for kind, value, _ in raw))
         self.assertEqual(sum(1 for kind, value, _ in raw if (kind, value) == ("modsymbol", "INTEL_RAPL")), 1)
@@ -569,8 +653,7 @@ class HardwareTests(unittest.TestCase):
             "MODULE_DEVICE_TABLE(i2c, lm75_ids);\n"
         )
         (hwmon_dir / "nct6775-platform.c").write_text(
-            'static const char *const boards[] = { "PRIME X670-P WIFI" };\n'
-            "/* checked via DMI_BOARD_NAME */\n"
+            'static const char *const boards[] = { "PRIME X670-P WIFI" };\n/* checked via DMI_BOARD_NAME */\n'
         )
         # WMI single match + WMI ambiguous match
         wmi_dir = srcdir / "drivers/platform/x86"
@@ -585,8 +668,7 @@ class HardwareTests(unittest.TestCase):
         )
         for fname in ("asus-nb-wmi.c", "asus-armoury.c"):
             (wmi_dir / fname).write_text(
-                '#define ASUS_GUID "0B3CBB35-E3C2-45ED-91C2-4C5A6D195D1C"\n'
-                'MODULE_ALIAS("wmi:" ASUS_GUID);\n'
+                '#define ASUS_GUID "0B3CBB35-E3C2-45ED-91C2-4C5A6D195D1C"\nMODULE_ALIAS("wmi:" ASUS_GUID);\n'
             )
 
         self.write("sys/bus/acpi/devices/AMDI0010:00/status", "15\n")
@@ -643,8 +725,7 @@ class HardwareTests(unittest.TestCase):
             "\t{ ASUSWMI_MONITORING_GUID, NULL }, { }\n};\n"
         )
         modalias = "wmi:466747A0-70EC-11DE-8A39-0800200C9A66"
-        self.write("sys/bus/wmi/devices/466747A0-70EC-11DE-8A39-0800200C9A66-3/modalias",
-                   modalias + "\n")
+        self.write("sys/bus/wmi/devices/466747A0-70EC-11DE-8A39-0800200C9A66-3/modalias", modalias + "\n")
         self.write("sys/class/dmi/id/board_vendor", "ASUSTeK COMPUTER INC.\n")
         self.write("sys/class/dmi/id/sys_vendor", "ASUS\n")
 
@@ -661,8 +742,10 @@ class HardwareTests(unittest.TestCase):
         self.assertIn("asus_wmi_dmi_table", notices[0])
         # The same answer when the running kernel's modules.alias names the driver.
         self.write("proc/sys/kernel/osrelease", "test-kernel\n")
-        self.write("lib/modules/test-kernel/modules.alias",
-                   "alias wmi:466747A0-70EC-11DE-8A39-0800200C9A66* asus_wmi_sensors\n")
+        self.write(
+            "lib/modules/test-kernel/modules.alias",
+            "alias wmi:466747A0-70EC-11DE-8A39-0800200C9A66* asus_wmi_sensors\n",
+        )
         facts, notices = discovered()
         self.assertNotIn(("module", "asus_wmi_sensors"), facts)
         self.assertEqual(len(notices), 1)
@@ -686,13 +769,15 @@ class HardwareTests(unittest.TestCase):
         (pinctrl / "Makefile").write_text("obj-$(CONFIG_PINCTRL_AMD) += pinctrl-amd.o\n")
         (pinctrl / "pinctrl-amd.c").write_text(
             'static const struct acpi_device_id amd_gpio_acpi_match[] = { { "AMDI0030", 0 }, {} };\n'
-            "MODULE_DEVICE_TABLE(acpi, amd_gpio_acpi_match);\n")
+            "MODULE_DEVICE_TABLE(acpi, amd_gpio_acpi_match);\n"
+        )
         gpio = srcdir / "drivers/gpio"
         gpio.mkdir(parents=True)
         (gpio / "Makefile").write_text("obj-$(CONFIG_GPIO_AMDPT) += gpio-amdpt.o\n")
         (gpio / "gpio-amdpt.c").write_text(
             'static const struct acpi_device_id pt_gpio_acpi_match[] = { { "AMDIF030", 0 }, {} };\n'
-            "MODULE_DEVICE_TABLE(acpi, pt_gpio_acpi_match);\n")
+            "MODULE_DEVICE_TABLE(acpi, pt_gpio_acpi_match);\n"
+        )
         for device, acpi_path in (("AMDI0030:00", "\\_SB_.GPIO"), ("AMDIF030:00", "\\_SB_.PTIO")):
             self.write(f"sys/bus/acpi/devices/{device}/status", "15\n")
             self.write(f"sys/bus/acpi/devices/{device}/path", acpi_path + "\n")
@@ -701,8 +786,15 @@ class HardwareTests(unittest.TestCase):
         def gpio_resource(source, kind=0):
             # Revision 1, flags, pin table at byte 23, then the controller name.
             name = source.encode() + b"\0"
-            header = bytes((1, kind)) + bytes(9) + (23).to_bytes(2, "little") + b"\0" \
-                + (25).to_bytes(2, "little") + (25 + len(name)).to_bytes(2, "little") + bytes(2)
+            header = (
+                bytes((1, kind))
+                + bytes(9)
+                + (23).to_bytes(2, "little")
+                + b"\0"
+                + (25).to_bytes(2, "little")
+                + (25 + len(name)).to_bytes(2, "little")
+                + bytes(2)
+            )
             body = header + (5).to_bytes(2, "little") + name
             return b"\x8c" + len(body).to_bytes(2, "little") + body
 
@@ -724,8 +816,7 @@ class HardwareTests(unittest.TestCase):
         # A platform node finds its controller through the firmware node.
         (self.root / "sys/bus/acpi/devices/AMDIF030:00/modalias").unlink()
         self.write("sys/bus/platform/devices/AMDIF030:00/modalias", "acpi:AMDIF030:AMDIF030:\n")
-        self.link("sys/bus/platform/devices/AMDIF030:00/firmware_node",
-                  "/sys/bus/acpi/devices/AMDIF030:00")
+        self.link("sys/bus/platform/devices/AMDIF030:00/firmware_node", "/sys/bus/acpi/devices/AMDIF030:00")
         facts, notices = discovered()
         self.assertNotIn(("module", "gpio_amdpt"), facts)
         self.assertEqual(len(notices), 1)
@@ -748,22 +839,22 @@ class HardwareTests(unittest.TestCase):
         gpio.mkdir(parents=True)
         (gpio / "Makefile").write_text("obj-$(CONFIG_GPIO_CROS_EC) += gpio-cros-ec.o\n")
         (gpio / "Kconfig").write_text(
-            "config GPIO_CROS_EC\n\ttristate \"ChromeOS EC GPIO\"\n"
-            "\tdepends on CROS_EC\n\thelp\n\t  GPIO.\n")
+            'config GPIO_CROS_EC\n\ttristate "ChromeOS EC GPIO"\n\tdepends on CROS_EC\n\thelp\n\t  GPIO.\n'
+        )
         (gpio / "gpio-cros-ec.c").write_text(
-            'static const struct platform_device_id cros_ec_gpio_id[] = {\n'
+            "static const struct platform_device_id cros_ec_gpio_id[] = {\n"
             '    { .name = "cros-ec-gpio" }, {} };\n'
             "MODULE_DEVICE_TABLE(platform, cros_ec_gpio_id);\n"
         )
         power = srcdir / "drivers/power/supply"
         power.mkdir(parents=True)
-        (power / "Makefile").write_text(
-            "obj-$(CONFIG_CHARGER_CROS_CONTROL) += cros_charge-control.o\n")
+        (power / "Makefile").write_text("obj-$(CONFIG_CHARGER_CROS_CONTROL) += cros_charge-control.o\n")
         (power / "Kconfig").write_text(
-            "config CHARGER_CROS_CONTROL\n\ttristate \"charge\"\n"
-            "\tdepends on MFD_CROS_EC_DEV\n\tdepends on ACPI_BATTERY\n")
+            'config CHARGER_CROS_CONTROL\n\ttristate "charge"\n'
+            "\tdepends on MFD_CROS_EC_DEV\n\tdepends on ACPI_BATTERY\n"
+        )
         (power / "cros_charge-control.c").write_text(
-            'static const struct platform_device_id cros_chctl_id[] = {\n'
+            "static const struct platform_device_id cros_chctl_id[] = {\n"
             '    { .name = "cros-charge-control" }, {} };\n'
             "MODULE_DEVICE_TABLE(platform, cros_chctl_id);\n"
         )
@@ -771,8 +862,9 @@ class HardwareTests(unittest.TestCase):
         debug.mkdir(parents=True)
         (debug / "Makefile").write_text("obj-$(CONFIG_CROS_EC_DEBUGFS) += cros_ec_debugfs.o\n")
         (debug / "Kconfig").write_text(
-            "config CROS_EC_DEBUGFS\n\ttristate \"debugfs\"\n"
-            "\tdepends on MFD_CROS_EC_DEV && DEBUG_FS\n\thelp\n\t  Logs.\n")
+            'config CROS_EC_DEBUGFS\n\ttristate "debugfs"\n'
+            "\tdepends on MFD_CROS_EC_DEV && DEBUG_FS\n\thelp\n\t  Logs.\n"
+        )
         (debug / "cros_ec_debugfs.c").write_text(
             '#define DRV_NAME "cros-ec-debugfs"\n'
             "static const struct platform_device_id cros_ec_debugfs_id[] = {\n"
@@ -783,14 +875,14 @@ class HardwareTests(unittest.TestCase):
         rtc.mkdir(parents=True)
         (rtc / "Makefile").write_text("obj-$(CONFIG_RTC_DRV_EFI) += rtc-efi.o\n")
         (rtc / "Kconfig").write_text(
-            "config RTC_DRV_EFI\n\ttristate \"EFI RTC\"\n"
-            "\tdepends on EFI && !X86\n\thelp\n\t  RTC.\n")
+            'config RTC_DRV_EFI\n\ttristate "EFI RTC"\n\tdepends on EFI && !X86\n\thelp\n\t  RTC.\n'
+        )
         (rtc / "rtc-efi.c").write_text('MODULE_ALIAS("platform:rtc-efi");\n')
         speaker = srcdir / "drivers/input/misc"
         speaker.mkdir(parents=True)
         (speaker / "Makefile").write_text(
-            "obj-$(CONFIG_INPUT_PCSPKR) += pcspkr.o\n"
-            "obj-$(CONFIG_INPUT_OTHER) += other.o\n")
+            "obj-$(CONFIG_INPUT_PCSPKR) += pcspkr.o\nobj-$(CONFIG_INPUT_OTHER) += other.o\n"
+        )
         (speaker / "pcspkr.c").write_text('MODULE_ALIAS("platform:pcspkr");\n')
         (srcdir / "sound/drivers/pcsp").mkdir(parents=True)
         # The ALSA driver is outside the platform scan; the synthetic device
@@ -800,10 +892,8 @@ class HardwareTests(unittest.TestCase):
         self.write("sys/bus/acpi/devices/PNP0800:00/modalias", "acpi:PNP0800:\n")
         self.write("sys/bus/platform/devices/pcspkr/modalias", "platform:pcspkr\n")
         self.write("sys/bus/platform/devices/cros-ec-gpio.3.auto/modalias", "platform:cros-ec-gpio\n")
-        self.write("sys/bus/platform/devices/cros-charge-control.5.auto/modalias",
-                   "platform:cros-charge-control\n")
-        self.write("sys/bus/platform/devices/cros-ec-debugfs.7.auto/modalias",
-                   "platform:cros-ec-debugfs\n")
+        self.write("sys/bus/platform/devices/cros-charge-control.5.auto/modalias", "platform:cros-charge-control\n")
+        self.write("sys/bus/platform/devices/cros-ec-debugfs.7.auto/modalias", "platform:cros-ec-debugfs\n")
         self.write("sys/bus/platform/devices/rtc-efi.0/modalias", "platform:rtc-efi\n")
         self.write("sys/bus/platform/devices/amd_hfi/modalias", "platform:amd_hfi\n")
         self.write("sys/bus/platform/devices/AMDI0104:00/modalias", "acpi:AMDI0104:\n")
@@ -820,32 +910,28 @@ class HardwareTests(unittest.TestCase):
         self.assertNotIn(("module", "rtc_efi"), facts)
         self.assertNotIn(("module", "cros_ec_debugfs"), facts)
         notices = {(value, ev) for kind, value, ev in raw if kind == "notice"}
-        self.assertTrue(any(value == "debug-only" and "cros_ec_debugfs" in ev
-                            for value, ev in notices))
-        self.assertTrue(any(value == "unsupported" and "rtc_efi" in ev and "!X86" in ev
-                            for value, ev in notices))
+        self.assertTrue(any(value == "debug-only" and "cros_ec_debugfs" in ev for value, ev in notices))
+        self.assertTrue(any(value == "unsupported" and "rtc_efi" in ev and "!X86" in ev for value, ev in notices))
         self.assertFalse(any("pcspkr" in ev or "amd_hfi" in ev for _, ev in notices))
 
     def test_acpi_buttons_and_designware_uarts_resolve_from_sources(self):
         srcdir = self.root / "linux"
         input_dir = srcdir / "drivers/input/misc"
         input_dir.mkdir(parents=True)
-        (input_dir / "Makefile").write_text(
-            "obj-$(CONFIG_INPUT_SOC_BUTTON_ARRAY) += soc_button_array.o\n")
+        (input_dir / "Makefile").write_text("obj-$(CONFIG_INPUT_SOC_BUTTON_ARRAY) += soc_button_array.o\n")
         (input_dir / "soc_button_array.c").write_text(
             'static const struct acpi_device_id soc_button_acpi_match[] = { { "ACPI0011", 0 }, {} };\n'
             "MODULE_DEVICE_TABLE(acpi, soc_button_acpi_match);\n"
         )
         # Generated alias next to a built object must not become a second match.
         (input_dir / "soc_button_array.mod.c").write_text(
-            'MODULE_ALIAS("acpi*:ACPI0011:*");\n'
-            "MODULE_DEVICE_TABLE(acpi, soc_button_acpi_match);\n"
+            'MODULE_ALIAS("acpi*:ACPI0011:*");\nMODULE_DEVICE_TABLE(acpi, soc_button_acpi_match);\n'
         )
         serial_dir = srcdir / "drivers/tty/serial/8250"
         serial_dir.mkdir(parents=True)
         (serial_dir / "Makefile").write_text("obj-$(CONFIG_SERIAL_8250_DW) += 8250_dw.o\n")
         (serial_dir / "8250_dw.c").write_text(
-            'static const struct acpi_device_id dw8250_acpi_match[] = {\n'
+            "static const struct acpi_device_id dw8250_acpi_match[] = {\n"
             '    { "AMDI0020", 0 }, { "AMDI0022", 0 }, {} };\n'
             "MODULE_DEVICE_TABLE(acpi, dw8250_acpi_match);\n"
         )
@@ -881,8 +967,7 @@ class HardwareTests(unittest.TestCase):
         self.assertIn(("module", "soc_button_array"), facts)
         self.assertIn(("module", "8250_dw"), facts)
         self.assertIn(("symbol", "X86_AMD_PLATFORM_DEVICE"), facts)
-        uart_symbols = [ev for kind, value, ev in raw
-                        if (kind, value) == ("symbol", "X86_AMD_PLATFORM_DEVICE")]
+        uart_symbols = [ev for kind, value, ev in raw if (kind, value) == ("symbol", "X86_AMD_PLATFORM_DEVICE")]
         self.assertEqual(len(uart_symbols), 1)
         self.assertIn("AMDI0020", uart_symbols[0])
         self.assertNotIn("APMC0D0F", uart_symbols[0])
@@ -908,18 +993,17 @@ class HardwareTests(unittest.TestCase):
         # Same HID published only as a platform node under a PCI bridge.
         self.write("sys/bus/platform/devices/PNP0800:00/modalias", "acpi:PNP0800:\n")
         self.write("sys/bus/acpi/devices/PNP0C04:00/modalias", "acpi:PNP0C04:\n")
-        self.write("sys/bus/wmi/devices/71D6E256/modalias",
-                   "wmi:71D6E256-7B68-4B09-A45E-349B39505F05\n")
+        self.write("sys/bus/wmi/devices/71D6E256/modalias", "wmi:71D6E256-7B68-4B09-A45E-349B39505F05\n")
         self.write("sys/bus/platform/devices/no-widget/modalias", "platform:no-widget\n")
         self.write("sys/bus/platform/devices/of-node/modalias", "of:Nno-suchTno-such\n")
-        self.write("sys/bus/pci/devices/0000:00:1f.0/modalias",
-                   "pci:v00008086d00001E55sv00000000sd00000000bc06sc01i00\n")
-        self.write("sys/bus/pci/devices/0000:00:14.3/modalias",
-                   "pci:v00001022d0000790Esv0000F111sd0000000Dbc06sc01i00\n")
-        self.write("sys/bus/usb/devices/3-4.1:1.0/modalias",
-                   "usb:v27C6p609Cd0100dcEFdsc00dp00icFFisc00ip00in00\n")
-        self.write("sys/bus/usb/devices/3-1:1.0/modalias",
-                   "usb:v32ACp0003d0000dc00dsc00dp00ic11isc00ip00in00\n")
+        self.write(
+            "sys/bus/pci/devices/0000:00:1f.0/modalias", "pci:v00008086d00001E55sv00000000sd00000000bc06sc01i00\n"
+        )
+        self.write(
+            "sys/bus/pci/devices/0000:00:14.3/modalias", "pci:v00001022d0000790Esv0000F111sd0000000Dbc06sc01i00\n"
+        )
+        self.write("sys/bus/usb/devices/3-4.1:1.0/modalias", "usb:v27C6p609Cd0100dcEFdsc00dp00icFFisc00ip00in00\n")
+        self.write("sys/bus/usb/devices/3-1:1.0/modalias", "usb:v32ACp0003d0000dc00dsc00dp00ic11isc00ip00in00\n")
 
         raw = discover(Host(self.root), kernel_srcdir=srcdir)
         modules = {value for kind, value, _ in raw if kind == "module"}
@@ -948,25 +1032,33 @@ class HardwareTests(unittest.TestCase):
         for rel, text in (
             ("include/drm/intel/pciids.h", "#define INTEL_SKL_GT2_IDS(MACRO__, ...) MACRO__(0x191D, ## __VA_ARGS__)\n"),
             ("drivers/misc/mei/hw-me-regs.h", "#define MEI_DEV_ID_SPT_H 0xA13A\n"),
-            ("drivers/thermal/intel/intel_pch_thermal.c",
-             ("enum { PCH_THERMAL_DID_SKL = 0xA131 };\nstatic const struct pci_device_id ids[] = {\n"
-              "    { PCI_VDEVICE(INTEL, PCH_THERMAL_DID_SKL) }, {} };\n")),
+            (
+                "drivers/thermal/intel/intel_pch_thermal.c",
+                (
+                    "enum { PCH_THERMAL_DID_SKL = 0xA131 };\nstatic const struct pci_device_id ids[] = {\n"
+                    "    { PCI_VDEVICE(INTEL, PCH_THERMAL_DID_SKL) }, {} };\n"
+                ),
+            ),
             ("drivers/hwmon/coretemp.c", '#define DRVNAME "coretemp"\n'),
             ("drivers/acpi/acpi_video.c", '#define ACPI_VIDEO_HID "LNXVIDEO"\n'),
         ):
             (srcdir / rel).parent.mkdir(parents=True, exist_ok=True)
             (srcdir / rel).write_text(text)
-        self.write("sys/bus/pci/devices/0000:00:02.0/modalias",
-                   "pci:v00008086d0000191Dsv000015D9sd00000884bc03sc80i00\n")
-        self.write("sys/bus/pci/devices/0000:00:16.0/modalias",
-                   "pci:v00008086d0000A13Asv000015D9sd00000884bc07sc80i00\n")
-        self.write("sys/bus/pci/devices/0000:00:14.2/modalias",
-                   "pci:v00008086d0000A131sv000015D9sd00000884bc11sc80i00\n")
+        self.write(
+            "sys/bus/pci/devices/0000:00:02.0/modalias", "pci:v00008086d0000191Dsv000015D9sd00000884bc03sc80i00\n"
+        )
+        self.write(
+            "sys/bus/pci/devices/0000:00:16.0/modalias", "pci:v00008086d0000A13Asv000015D9sd00000884bc07sc80i00\n"
+        )
+        self.write(
+            "sys/bus/pci/devices/0000:00:14.2/modalias", "pci:v00008086d0000A131sv000015D9sd00000884bc11sc80i00\n"
+        )
         self.write("sys/bus/platform/devices/coretemp.0/modalias", "platform:coretemp\n")
         self.write("sys/bus/acpi/devices/LNXVIDEO:00/modalias", "acpi:LNXVIDEO:\n")
         # Ids that no source names stay unsupported.
-        self.write("sys/bus/pci/devices/0000:00:1f.2/modalias",
-                   "pci:v00008086d0000A121sv000015D9sd00000884bc05sc80i00\n")
+        self.write(
+            "sys/bus/pci/devices/0000:00:1f.2/modalias", "pci:v00008086d0000A121sv000015D9sd00000884bc05sc80i00\n"
+        )
         self.write("sys/bus/acpi/devices/PNP0C04:00/modalias", "acpi:PNP0C04:\n")
         self.write("sys/bus/platform/devices/no-widget/modalias", "platform:no-widget\n")
 

@@ -1098,7 +1098,10 @@ describe_unmet_dependencies() {
         [[ -n "$expr" ]] || continue
         mapfile -t unmet < <(_collect_unmet_terms "$expr")
         if ((${#unmet[@]})); then
-            printf 'depends on %s; unmet: %s\n' "$expr" "$(IFS=,; printf '%s' "${unmet[*]}" | sed 's/,/, /g')"
+            printf 'depends on %s; unmet: %s\n' "$expr" "$(
+                IFS=,
+                printf '%s' "${unmet[*]}" | sed 's/,/, /g'
+            )"
             return
         fi
     done <<<"${_KCONFIG_DEPENDS[$sym]:-}"
@@ -1129,7 +1132,10 @@ describe_active_selectors() {
         value="${_SYMBOL_VALUE_CACHE[$selector]:-n}"
         [[ "$value" == n ]] || active+=("$selector=$value")
     done <<<"${_KCONFIG_SELECTORS[$sym]:-}"
-    ((${#active[@]})) && printf 'selected by: %s\n' "$(IFS=,; printf '%s' "${active[*]}" | sed 's/,/, /g')"
+    ((${#active[@]})) && printf 'selected by: %s\n' "$(
+        IFS=,
+        printf '%s' "${active[*]}" | sed 's/,/, /g'
+    )"
     return 0
 }
 
@@ -1406,7 +1412,7 @@ restore_loaded_modules_to_initial_state() {
             current_modules_map["$normalized"]=1
         done
 
-        for ((idx=${#current_modules[@]} - 1; idx >= 0; idx--)); do
+        for ((idx = ${#current_modules[@]} - 1; idx >= 0; idx--)); do
             current_module="${current_modules[idx]}"
             normalized="${current_module//-/_}"
             if ! [[ -v initial_modules_map[$normalized] ]]; then
@@ -1850,7 +1856,7 @@ detect_host_cpu_vendor() {
                 vendor_id="${line#*: }"
                 break
             fi
-        done < "${HOST_ROOT}/proc/cpuinfo"
+        done <"${HOST_ROOT}/proc/cpuinfo"
     fi
 
     case "$vendor_id" in
@@ -1915,7 +1921,9 @@ disable_config_symbol() {
 
     case "${_KCONFIG_TYPES[$normalized_sym]:-}" in
         bool | tristate) ;;
-        *) echo "Skipping non-toggle symbol: CONFIG_${normalized_sym}"; return 0 ;;
+        *)
+            echo "Skipping non-toggle symbol: CONFIG_${normalized_sym}"; return 0
+            ;;
     esac
 
     if is_protected_config_symbol "$normalized_sym"; then
@@ -1935,7 +1943,9 @@ enable_config_symbol() {
 
     case "${_KCONFIG_TYPES[$normalized_sym]:-}" in
         bool | tristate) ;;
-        *) echo "Skipping non-toggle symbol: CONFIG_${normalized_sym}"; return 0 ;;
+        *)
+            echo "Skipping non-toggle symbol: CONFIG_${normalized_sym}"; return 0
+            ;;
     esac
 
     if is_protected_config_symbol "$normalized_sym"; then
@@ -2206,7 +2216,10 @@ detect_host_initrd_support() {
     fi
 
     local _cmdline
-    if [[ -r "${HOST_ROOT}/proc/cmdline" ]] && { _cmdline="$(<"${HOST_ROOT}/proc/cmdline")"; [[ "$_cmdline" =~ (^|[[:space:]])initrd= ]]; }; then
+    if [[ -r "${HOST_ROOT}/proc/cmdline" ]] && {
+        _cmdline="$(<"${HOST_ROOT}/proc/cmdline")"
+        [[ "$_cmdline" =~ (^|[[:space:]])initrd= ]]
+    }; then
         printf '%s\n' "on"
     else
         printf '%s\n' "unknown"
@@ -2406,7 +2419,10 @@ platform_acpi_instances() {
     for path in "${HOST_ROOT}/sys/bus/acpi/devices/$1:"*; do
         [[ -e "$path" ]] && found+=("${path##*/}")
     done
-    ((${#found[@]})) && { local IFS=,; printf '%s\n' "${found[*]}"; }
+    ((${#found[@]})) && {
+        local IFS=,
+        printf '%s\n' "${found[*]}"
+    }
     return 0
 }
 
@@ -2448,10 +2464,10 @@ detect_host_cpu_family_model() {
     while IFS= read -r line; do
         case "$line" in
             "cpu family"*) family="${line#*: }" ;;
-            model[[:space:]]*|model:*) model="${line#*: }" ;;
+            model[[:space:]]* | model:*) model="${line#*: }" ;;
             "") [[ -n "$family" || -n "$model" ]] && break ;;
         esac
-    done < "${HOST_ROOT}/proc/cpuinfo"
+    done <"${HOST_ROOT}/proc/cpuinfo"
     [[ "$family" =~ ^[0-9]+$ && "$model" =~ ^[0-9]+$ ]] && REPLY="$family $model"
     return 0
 }
@@ -2539,13 +2555,13 @@ count_cpu_list_entries() {
     IFS=',' read -r -a cpu_tokens <<<"$cpu_list"
     for token in "${cpu_tokens[@]}"; do
         case "$token" in
-            '' )
+            '')
                 ;;
             *-*)
                 if [[ "$token" =~ ^([0-9]+)-([0-9]+)$ ]]; then
                     start="${BASH_REMATCH[1]}"
                     end="${BASH_REMATCH[2]}"
-                    if (( end < start )); then
+                    if ((end < start)); then
                         return 1
                     fi
                     ((count += end - start + 1))
@@ -2645,7 +2661,7 @@ resolve_application_profiles() {
         normalized="${token//_/-}"
 
         case "$normalized" in
-            "" )
+            "")
                 ;;
             none | off | 0)
                 saw_none=1
@@ -2783,7 +2799,7 @@ detect_host_type() {
                     fi
                     ;;
             esac
-        done < "${HOST_ROOT}/proc/cpuinfo"
+        done <"${HOST_ROOT}/proc/cpuinfo"
     fi
     for path in sys_vendor product_name board_vendor bios_vendor chassis_vendor; do
         [[ -r "${HOST_ROOT}/sys/class/dmi/id/$path" ]] || continue
@@ -3209,7 +3225,9 @@ request_explicit_symbol() {
     fi
     case "${_KCONFIG_TYPES[$sym]:-}" in
         bool | tristate) ;;
-        *) _UNSUPPORTED_REQUESTS+=("CONFIG_$sym is not a bool/tristate symbol"); return ;;
+        *)
+            _UNSUPPORTED_REQUESTS+=("CONFIG_$sym is not a bool/tristate symbol"); return
+            ;;
     esac
     if [[ "$value" == m && "${_KCONFIG_TYPES[$sym]}" != tristate ]]; then
         _UNSUPPORTED_REQUESTS+=("CONFIG_$sym cannot be built as a module")
@@ -3432,7 +3450,9 @@ configure_zram_control() {
         return
     fi
     case "$mode" in
-        off) request_explicit_symbol ZRAM n; return ;;
+        off)
+            request_explicit_symbol ZRAM n; return
+            ;;
         module) request_explicit_symbol ZRAM m ;;
         builtin) request_explicit_symbol ZRAM y ;;
     esac
@@ -3550,7 +3570,10 @@ configure_extended_controls() {
             request_explicit_symbol CPU_FREQ_GOV_SCHEDUTIL y
             request_explicit_symbol UCLAMP_TASK y
             ;;
-        off) forget_control_requests UCLAMP_TASK; request_explicit_symbol UCLAMP_TASK n ;;
+        off)
+            forget_control_requests UCLAMP_TASK
+            request_explicit_symbol UCLAMP_TASK n
+            ;;
     esac
     case "$AUTOGROUP" in
         on) request_explicit_symbol SCHED_AUTOGROUP y ;;
@@ -3865,7 +3888,7 @@ configure_explicit_controls() {
         # Turning initrd support on also turns every RD_* decoder on (Kconfig
         # default y). A baseline without it had none, so keep only those that
         # the detected images need; an existing set of decoders is retained.
-        if ((!_BASELINE_INITRD)); then
+        if ((! _BASELINE_INITRD)); then
             for sym in RD_GZIP RD_BZIP2 RD_LZMA RD_XZ RD_LZO RD_LZ4 RD_ZSTD; do
                 [[ " ${_INITRAMFS_REQUIRED_SYMBOLS[*]} " == *" $sym "* || -v _EXPLICIT_SYMBOL_VALUES[$sym] ]] && continue
                 disable_if_present "$sym"
@@ -4419,7 +4442,8 @@ detect_host_posted_msi_support() {
                 for option in "${options[@]}"; do
                     case "${arg%%=*}:$option" in
                         intremap:off | intremap:nopost | intel_iommu:off | iommu:off | iommu:soft | pci:nomsi)
-                            return 1 ;;
+                            return 1
+                            ;;
                     esac
                 done
                 ;;
@@ -4437,7 +4461,7 @@ detect_host_posted_msi_support() {
         REPLY="${path##*/} has invalid Intel VT-d capability registers"
         [[ "$cap" =~ ^[[:xdigit:]]{1,16}$ && "$ecap" =~ ^[[:xdigit:]]{1,16}$ ]] || return 1
         REPLY="${path##*/} lacks interrupt remapping or posted-interrupt support"
-        (( (16#$cap & (1 << 59)) && (16#$ecap & (1 << 3)) )) || return 1
+        (((16#$cap & (1 << 59)) && (16#$ecap & (1 << 3)))) || return 1
         ((count += 1))
     done
     REPLY="no Intel VT-d capability registers are available; a DMAR table alone is insufficient"
@@ -4599,7 +4623,7 @@ configure_native_cpu_features() {
             haltpoll) sym=HALTPOLL_CPUIDLE ;;
             *) sym="" ;;
         esac
-        if [[ -n "$sym" && "${_EXPLICIT_SYMBOL_VALUES[CPU_IDLE]:-}" != n \
+        if [[ -n "$sym" && "${_EXPLICIT_SYMBOL_VALUES[CPU_IDLE]:-}" != n
             && "${_EXPLICIT_SYMBOL_VALUES[$sym]:-}" != n ]] && kconfig_depends_met CPU_IDLE; then
             enable_parents_if_present CPU_IDLE
             if kconfig_depends_met "$sym"; then
@@ -4658,7 +4682,7 @@ add_native_arch_candidate() {
     case "${_KCONFIG_TYPES[$sym]:-}" in bool | tristate) ;; *) return 0 ;; esac
     if is_baseline_module_symbol "$sym"; then
         value=m
-    elif [[ "${_SYMBOL_VALUE_CACHE[$sym]:-n}" != y && "$kind" == module \
+    elif [[ "${_SYMBOL_VALUE_CACHE[$sym]:-n}" != y && "$kind" == module
         && "${_KCONFIG_TYPES[$sym]}" == tristate ]] && is_symbol_enabled_now MODULES; then
         # Without initrd, newly detected storage drivers must be available at boot.
         if is_symbol_enabled_now BLK_DEV_INITRD; then value=m; fi
@@ -4857,7 +4881,9 @@ configure_native_arch() {
             add_native_arch_candidate AMD_IOMMU symbol "AMD IVRS table"
         fi
     fi
-    ((${#native_candidates[@]})) || { echo "    (no eligible hardware candidates)"; return 0; }
+    ((${#native_candidates[@]})) || {
+        echo "    (no eligible hardware candidates)"; return 0
+    }
     mapfile -t ordered < <(printf '%s\n' "${!native_candidates[@]}" | sort)
     cp -- "$CONFIG_FILE" "$trial"
     # Probe eligibility in a separate config. This is intentionally not the
@@ -4869,7 +4895,7 @@ configure_native_arch() {
     make KCONFIG_CONFIG="$trial" olddefconfig >/dev/null
     while IFS='=' read -r sym value; do
         [[ "$sym" == CONFIG_* ]] && actual["${sym#CONFIG_}"]="$value"
-    done < "$trial"
+    done <"$trial"
     CONFIG_FILE="$original_config"
     for sym in "${ordered[@]}"; do
         value="${actual[$sym]:-n}"
@@ -6039,11 +6065,11 @@ clamp_nr_cpus_to_config_range() {
     range_begin="$(get_config_numeric_value NR_CPUS_RANGE_BEGIN)"
     range_end="$(get_config_numeric_value NR_CPUS_RANGE_END)"
 
-    if [[ "$range_begin" =~ ^[1-9][0-9]*$ ]] && (( adjusted < range_begin )); then
+    if [[ "$range_begin" =~ ^[1-9][0-9]*$ ]] && ((adjusted < range_begin)); then
         adjusted="$range_begin"
     fi
 
-    if [[ "$range_end" =~ ^[1-9][0-9]*$ ]] && (( adjusted > range_end )); then
+    if [[ "$range_end" =~ ^[1-9][0-9]*$ ]] && ((adjusted > range_end)); then
         adjusted="$range_end"
     fi
 
@@ -6360,8 +6386,8 @@ collect_platform_edac_requests() {
             read -r family model <<<"$REPLY"
             ((family == 6)) || return 0
             case "$model" in
-                45 | 62 | 63 | 79 | 86 | 87 | 133) driver=EDAC_SBRIDGE ;;   # SNB/IVB/HSW/BDW-X, BDW-D, KNL, KNM
-                85) driver=EDAC_SKX ;;                                      # Skylake-X
+                45 | 62 | 63 | 79 | 86 | 87 | 133) driver=EDAC_SBRIDGE ;;                       # SNB/IVB/HSW/BDW-X, BDW-D, KNL, KNM
+                85) driver=EDAC_SKX ;;                                                          # Skylake-X
                 106 | 108 | 134 | 143 | 207 | 173 | 174 | 175 | 182 | 221) driver=EDAC_I10NM ;; # ICX/ICX-D, SNR, SPR, EMR, GNR-X/D, SRF, Grand Ridge, CWF
             esac
             if [[ -n "$driver" ]]; then

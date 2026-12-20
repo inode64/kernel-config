@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """End-to-end regressions with isolated config/make tools; never probe real modules."""
 
-import os
 import gzip
 import lzma
-from pathlib import Path
+import os
 import re
 import runpy
 import shutil
@@ -12,15 +11,24 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-from test_initramfs_check import cpio
 from test_hardware_detect import memory_table, serial_host
-
+from test_initramfs_check import cpio
 
 SCRIPT = Path(__file__).resolve().parents[1] / "kernel-config.sh"
 
-CONFIG_TOOL = r'''#!/usr/bin/env python3
+
+def shell_function(name):
+    """The source of a top-level function of kernel-config.sh, to run it on its own."""
+    match = re.search(r"^" + name + r"\(\) \{\n.*?^\}", SCRIPT.read_text(), re.M | re.S)
+    if match is None:
+        raise LookupError(f"{SCRIPT.name} does not define {name}()")
+    return match[0]
+
+
+CONFIG_TOOL = r"""#!/usr/bin/env python3
 import os
 from pathlib import Path
 import sys
@@ -38,9 +46,9 @@ lines = [line for line in p.read_text().splitlines()
          if not line.startswith(key + "=") and line != "# " + key + " is not set"]
 lines.append("# " + key + " is not set" if value == "n" else key + "=" + value)
 p.write_text("\n".join(lines) + "\n")
-'''
+"""
 
-MAKE_TOOL = r'''#!/usr/bin/env python3
+MAKE_TOOL = r"""#!/usr/bin/env python3
 import os
 from pathlib import Path
 import sys
@@ -70,7 +78,7 @@ if os.environ.get("DELETE_TEMP"):
     p.unlink()
 if os.environ.get("SIGNAL_PARENT"):
     os.kill(os.getppid(), signal.SIGTERM)
-'''
+"""
 
 
 class ScriptTests(unittest.TestCase):
@@ -89,18 +97,34 @@ class ScriptTests(unittest.TestCase):
         (self.tree / "scripts/Kconfig.include").write_text("")
         (self.tree / "kernel/Kconfig.preempt").write_text("")
         symbols = [
-            "SMP", "SCHED_CACHE", "KASAN", "DAMON_DEBUG_SANITY", "DEBUG_KERNEL",
-            "ARCH_PKEY_BITS", "BLK_DEV_INITRD", "RD_GZIP", "RD_XZ", "RD_ZSTD",
-            "KERNEL_GZIP", "KERNEL_ZSTD", "FW_LOADER_COMPRESS",
-            "FW_LOADER_COMPRESS_XZ", "FW_LOADER_COMPRESS_ZSTD", "ZSWAP",
-            "ZSWAP_DEFAULT_ON", "ZSWAP_COMPRESSOR_DEFAULT_LZO",
-            "ZSWAP_COMPRESSOR_DEFAULT_DEFLATE", "CGROUPS", "CGROUP_PIDS",
+            "SMP",
+            "SCHED_CACHE",
+            "KASAN",
+            "DAMON_DEBUG_SANITY",
+            "DEBUG_KERNEL",
+            "ARCH_PKEY_BITS",
+            "BLK_DEV_INITRD",
+            "RD_GZIP",
+            "RD_XZ",
+            "RD_ZSTD",
+            "KERNEL_GZIP",
+            "KERNEL_ZSTD",
+            "FW_LOADER_COMPRESS",
+            "FW_LOADER_COMPRESS_XZ",
+            "FW_LOADER_COMPRESS_ZSTD",
+            "ZSWAP",
+            "ZSWAP_DEFAULT_ON",
+            "ZSWAP_COMPRESSOR_DEFAULT_LZO",
+            "ZSWAP_COMPRESSOR_DEFAULT_DEFLATE",
+            "CGROUPS",
+            "CGROUP_PIDS",
         ]
-        (self.tree / "Kconfig").write_text("\n".join(
-            f'config {sym}\n\tbool "' +
-            ('Check sanity of DAMON code' if sym == 'DAMON_DEBUG_SANITY' else sym) + '"'
-            for sym in symbols
-        ))
+        (self.tree / "Kconfig").write_text(
+            "\n".join(
+                f'config {sym}\n\tbool "' + ("Check sanity of DAMON code" if sym == "DAMON_DEBUG_SANITY" else sym) + '"'
+                for sym in symbols
+            )
+        )
         self.config = self.tree / ".config"
         self.baseline = (
             "CONFIG_SMP=y\nCONFIG_ARCH_PKEY_BITS=4\nCONFIG_KASAN=y\n"
@@ -135,8 +159,11 @@ class ScriptTests(unittest.TestCase):
     def run_script(self, *args, env=None, source=None):
         result = subprocess.run(
             [str(self.script), str(source or self.tree), *args],
-            cwd=self.root, env=self.env | (env or {}),
-            text=True, capture_output=True, timeout=30,
+            cwd=self.root,
+            env=self.env | (env or {}),
+            text=True,
+            capture_output=True,
+            timeout=30,
         )
         self.assertFalse(list(self.tree.glob(".kernel-config.*")), result.stderr)
         self.assertFalse(list((self.root / "tmp").iterdir()), result.stderr)
@@ -191,8 +218,11 @@ class ScriptTests(unittest.TestCase):
         self.add_symbols("X86")
         self.set_baseline_symbols(X86="y", SERIAL_8250="y")
         env = {"KC_HOST_ROOT": str(host)}
-        for args, extra in (((), {}), (("--serial-support=auto",), {"CROSS_COMPILE": "aarch64-"}),
-                            (("--serial-support=auto", "--host-type=qemu"), {})):
+        for args, extra in (
+            ((), {}),
+            (("--serial-support=auto",), {"CROSS_COMPILE": "aarch64-"}),
+            (("--serial-support=auto", "--host-type=qemu"), {}),
+        ):
             result = self.run_script(*args, env=env | extra)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assert_symbol("SERIAL_8250", "y")
@@ -206,9 +236,23 @@ class ScriptTests(unittest.TestCase):
         with target.open("a") as stream:
             stream.write("\n" + textwrap.dedent(text))
 
-    def make_host_root(self, *, cpuinfo=None, cmdline=None, sys_vendor=None, acpi=(), dmi_entries=(),
-                       pci=(), iommu=(), iommu_caps=(), acpi_tables=(), efi=False, dma=(), nodes=(),
-                       memory=None):
+    def make_host_root(
+        self,
+        *,
+        cpuinfo=None,
+        cmdline=None,
+        sys_vendor=None,
+        acpi=(),
+        dmi_entries=(),
+        pci=(),
+        iommu=(),
+        iommu_caps=(),
+        acpi_tables=(),
+        efi=False,
+        dma=(),
+        nodes=(),
+        memory=None,
+    ):
         """Build a synthetic /sys and /proc for the auto detectors (KC_HOST_ROOT)."""
         host = self.root / "host"
         host.mkdir(exist_ok=True)
@@ -255,8 +299,9 @@ class ScriptTests(unittest.TestCase):
     def set_baseline_symbols(self, **values):
         lines = self.config.read_text().splitlines()
         for sym, value in values.items():
-            lines = [line for line in lines if not line.startswith(f"CONFIG_{sym}=")
-                     and line != f"# CONFIG_{sym} is not set"]
+            lines = [
+                line for line in lines if not line.startswith(f"CONFIG_{sym}=") and line != f"# CONFIG_{sym} is not set"
+            ]
             lines.append(f"# CONFIG_{sym} is not set" if value == "n" else f"CONFIG_{sym}={value}")
         self.baseline = "\n".join(lines) + "\n"
         self.config.write_text(self.baseline)
@@ -266,8 +311,7 @@ class ScriptTests(unittest.TestCase):
         self.assertIn(expected, self.config.read_text().splitlines())
 
     def test_relative_source_and_config_paths_with_spaces(self):
-        result = self.run_script("--config-file", ".config", "--sched-cache", "on",
-                                 source=self.tree.name)
+        result = self.run_script("--config-file", ".config", "--sched-cache", "on", source=self.tree.name)
         self.assert_success(result)
         self.assertIn("CONFIG_SCHED_CACHE=y", self.config.read_text())
 
@@ -280,10 +324,21 @@ class ScriptTests(unittest.TestCase):
         self.assertFalse((self.root / "make.log").exists())
 
     def test_invalid_values_are_rejected_before_mutation(self):
-        for option in ["applications", "host-type", "nr-cpus", "cpu-vendor-filter",
-                       "video-support", "optimization-profile", "tpm-support",
-                       "sched-cache", "kernel-compression", "initrd-compression",
-                       "firmware-compression", "uefi-support", "numa-support"]:
+        for option in [
+            "applications",
+            "host-type",
+            "nr-cpus",
+            "cpu-vendor-filter",
+            "video-support",
+            "optimization-profile",
+            "tpm-support",
+            "sched-cache",
+            "kernel-compression",
+            "initrd-compression",
+            "firmware-compression",
+            "uefi-support",
+            "numa-support",
+        ]:
             with self.subTest(option=option):
                 result = self.run_script("--prune-sanitizers", f"--{option}=invalid")
                 self.assertNotEqual(result.returncode, 0)
@@ -291,11 +346,25 @@ class ScriptTests(unittest.TestCase):
         self.assertFalse((self.root / "make.log").exists())
 
     def test_invalid_extended_options_and_conflicts_are_read_only(self):
-        options = ["preemption", "preempt-dynamic", "tick-mode", "thp", "lru-gen", "zswap",
-                   "zswap-compressor", "zram", "zram-compressor", "numa-balancing",
-                   "kmalloc-partition", "tcp-congestion", "default-qdisc", "io-uring"]
+        options = [
+            "preemption",
+            "preempt-dynamic",
+            "tick-mode",
+            "thp",
+            "lru-gen",
+            "zswap",
+            "zswap-compressor",
+            "zram",
+            "zram-compressor",
+            "numa-balancing",
+            "kmalloc-partition",
+            "tcp-congestion",
+            "default-qdisc",
+            "io-uring",
+        ]
         cases = [[f"--{option}=bad"] for option in options] + [
-            ["--zswap=keep|on"], ["--prune-runtime-verification=bad"],
+            ["--zswap=keep|on"],
+            ["--prune-runtime-verification=bad"],
             ["--zswap=off", "--zswap-compressor=zstd"],
             ["--zram=off", "--zram-compressor=lz4"],
             ["--numa-support=off", "--numa-balancing=on"],
@@ -310,8 +379,13 @@ class ScriptTests(unittest.TestCase):
         self.assertFalse((self.root / "make.log").exists())
 
     def test_preemption_models_and_dynamic_are_independent(self):
-        models = {"none": "PREEMPT_NONE", "voluntary": "PREEMPT_VOLUNTARY",
-                  "full": "PREEMPT", "lazy": "PREEMPT_LAZY", "rt": "PREEMPT"}
+        models = {
+            "none": "PREEMPT_NONE",
+            "voluntary": "PREEMPT_VOLUNTARY",
+            "full": "PREEMPT",
+            "lazy": "PREEMPT_LAZY",
+            "rt": "PREEMPT",
+        }
         self.add_symbols(*set(models.values()), "PREEMPT_DYNAMIC", "PREEMPT_RT")
         for mode, selected in models.items():
             with self.subTest(mode=mode):
@@ -357,9 +431,17 @@ class ScriptTests(unittest.TestCase):
     def test_auto_profile_detects_chassis_and_preserves_unknown_roles(self):
         env = self.make_host_root(cpuinfo="processor : 0\nflags : sse2\n", sys_vendor="Example")
         chassis = Path(env["KC_HOST_ROOT"]) / "sys/class/dmi/id/chassis_type"
-        for value, profile in [("3", "desktop"), ("9", "desktop"), ("31", "desktop"),
-                               ("17", "server"), ("23", "server"), ("28", "server"),
-                               ("2", "none"), ("", "none"), ("invalid", "none")]:
+        for value, profile in [
+            ("3", "desktop"),
+            ("9", "desktop"),
+            ("31", "desktop"),
+            ("17", "server"),
+            ("23", "server"),
+            ("28", "server"),
+            ("2", "none"),
+            ("", "none"),
+            ("invalid", "none"),
+        ]:
             with self.subTest(chassis=value):
                 chassis.write_text(value + "\n")
                 result = self.run_script("--check", "--optimization-profile=auto", env=env)
@@ -393,36 +475,53 @@ class ScriptTests(unittest.TestCase):
             self.assertIn("Auto optimization profile: none", result.stderr)
             self.assertIn("local role detection skipped", result.stderr)
             self.assert_untouched()
-        for args, profile in [(("--host-type=qemu",), "server"),
-                              (("--applications=desktop",), "desktop"),
-                              (("--applications=qemu",), "server")]:
-            result = self.run_script("--check", "--optimization-profile=auto", *args,
-                                     env=env | {"CROSS_COMPILE": "aarch64-linux-gnu-"})
+        for args, profile in [
+            (("--host-type=qemu",), "server"),
+            (("--applications=desktop",), "desktop"),
+            (("--applications=qemu",), "server"),
+        ]:
+            result = self.run_script(
+                "--check", "--optimization-profile=auto", *args, env=env | {"CROSS_COMPILE": "aarch64-linux-gnu-"}
+            )
             self.assert_success(result)
             self.assertIn(f"Auto optimization profile: {profile}", result.stderr)
 
     def test_auto_profile_is_opt_in_and_explicit_selection_wins(self):
         env = self.make_host_root(cpuinfo="processor : 0\nflags : sse2\n", sys_vendor="Example")
         (Path(env["KC_HOST_ROOT"]) / "sys/class/dmi/id/chassis_type").write_text("23\n")
-        for args in [(), ("--optimization-profile=none",),
-                     ("--optimization-profile=auto", "--optimization-profile=desktop")]:
+        for args in [
+            (),
+            ("--optimization-profile=none",),
+            ("--optimization-profile=auto", "--optimization-profile=desktop"),
+        ]:
             result = self.run_script("--check", *args, env=env)
             self.assert_success(result)
             self.assertNotIn("Auto optimization profile:", result.stderr)
             self.assert_untouched()
 
     def test_auto_profile_applies_scheduler_and_respects_explicit_controls(self):
-        self.add_symbols("PREEMPT_NONE", "PREEMPT", "PREEMPT_LAZY", "PREEMPT_DYNAMIC",
-                         "NO_HZ_IDLE", "NO_HZ_FULL", "HZ_PERIODIC", "HZ_100", "HZ_1000")
+        self.add_symbols(
+            "PREEMPT_NONE",
+            "PREEMPT",
+            "PREEMPT_LAZY",
+            "PREEMPT_DYNAMIC",
+            "NO_HZ_IDLE",
+            "NO_HZ_FULL",
+            "HZ_PERIODIC",
+            "HZ_100",
+            "HZ_1000",
+        )
         self.add_symbols("HZ", kind="int")
-        self.set_baseline_symbols(PREEMPT_NONE="n", PREEMPT="y", PREEMPT_DYNAMIC="y",
-                                  HZ_100="n", HZ_1000="y", HZ="1000")
+        self.set_baseline_symbols(
+            PREEMPT_NONE="n", PREEMPT="y", PREEMPT_DYNAMIC="y", HZ_100="n", HZ_1000="y", HZ="1000"
+        )
         env = self.make_host_root(cpuinfo="processor : 0\nflags : sse2\n", sys_vendor="Example")
         (Path(env["KC_HOST_ROOT"]) / "sys/class/dmi/id/chassis_type").write_text("23\n")
         args = ("--strict", "--optimization-profile=auto")
         self.assert_success(self.run_script(*args, env=env))
-        for symbol, value in dict(PREEMPT_NONE="y", PREEMPT="n", PREEMPT_DYNAMIC="n",
-                                  NO_HZ_IDLE="y", HZ_100="y", HZ_1000="n", HZ="100").items():
+        for symbol, value in dict(
+            PREEMPT_NONE="y", PREEMPT="n", PREEMPT_DYNAMIC="n", NO_HZ_IDLE="y", HZ_100="y", HZ_1000="n", HZ="100"
+        ).items():
             self.assert_symbol(symbol, value)
         repeat = self.run_script(*args, "--dry-run", env=env)
         self.assert_success(repeat)
@@ -436,14 +535,21 @@ class ScriptTests(unittest.TestCase):
         models = ["PREEMPT_NONE", "PREEMPT_VOLUNTARY", "PREEMPT", "PREEMPT_LAZY"]
         ticks = ["HZ_PERIODIC", "NO_HZ_IDLE", "NO_HZ_FULL"]
         self.add_symbols(*models, *ticks, "PREEMPT_RT", "PREEMPT_DYNAMIC")
-        self.set_baseline_symbols(PREEMPT_NONE="n", PREEMPT_DYNAMIC="n", EXPERT="y",
-                                  ARCH_SUPPORTS_RT="y", HAVE_CONTEXT_TRACKING_USER="y",
-                                  HAVE_VIRT_CPU_ACCOUNTING_GEN="y")
+        self.set_baseline_symbols(
+            PREEMPT_NONE="n",
+            PREEMPT_DYNAMIC="n",
+            EXPERT="y",
+            ARCH_SUPPORTS_RT="y",
+            HAVE_CONTEXT_TRACKING_USER="y",
+            HAVE_VIRT_CPU_ACCOUNTING_GEN="y",
+        )
         # HAVE_* are architecture capabilities. Only realtime treats them as a
         # reason to select full dynticks; server stays on idle ticks.
-        for profile, model, tick in [("server", "PREEMPT_NONE", "NO_HZ_IDLE"),
-                                     ("desktop", "PREEMPT", "NO_HZ_IDLE"),
-                                     ("realtime", "PREEMPT", "NO_HZ_FULL")]:
+        for profile, model, tick in [
+            ("server", "PREEMPT_NONE", "NO_HZ_IDLE"),
+            ("desktop", "PREEMPT", "NO_HZ_IDLE"),
+            ("realtime", "PREEMPT", "NO_HZ_FULL"),
+        ]:
             with self.subTest(profile=profile):
                 self.config.write_text(self.baseline)
                 self.assert_success(self.run_script(f"--optimization-profile={profile}"))
@@ -458,7 +564,7 @@ class ScriptTests(unittest.TestCase):
         # Linux 7.4 gates PREEMPT_NONE on ARCH_NO_PREEMPT and drops voluntary
         # preemption where the lazy model exists. A migrated config still lists
         # the old symbols as "is not set".
-        self.add_kconfig('''
+        self.add_kconfig("""
             config ARCH_NO_PREEMPT
             \tbool
 
@@ -487,11 +593,16 @@ class ScriptTests(unittest.TestCase):
             config PREEMPT_RT
             \tbool "Fully Preemptible Kernel (Real-Time)"
             \tdepends on EXPERT
-        ''')
+        """)
         self.add_symbols("PREEMPT_DYNAMIC")
         self.set_baseline_symbols(
-            ARCH_HAS_PREEMPT_LAZY="y", PREEMPT="y", PREEMPT_NONE="n",
-            PREEMPT_VOLUNTARY="n", PREEMPT_LAZY="n", PREEMPT_DYNAMIC="y", EXPERT="n",
+            ARCH_HAS_PREEMPT_LAZY="y",
+            PREEMPT="y",
+            PREEMPT_NONE="n",
+            PREEMPT_VOLUNTARY="n",
+            PREEMPT_LAZY="n",
+            PREEMPT_DYNAMIC="y",
+            EXPERT="n",
         )
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         self.assert_symbol("PREEMPT_LAZY", "y")
@@ -511,15 +622,26 @@ class ScriptTests(unittest.TestCase):
         # A 64-bit SMP baseline advertises full-dynticks capabilities and may
         # still offload every CPU. The server profile must not keep that.
         self.add_symbols(
-            "NO_HZ_FULL", "NO_HZ_IDLE", "HZ_PERIODIC",
-            "RCU_NOCB_CPU", "RCU_NOCB_CPU_DEFAULT_ALL",
-            "TICK_CPU_ACCOUNTING", "VIRT_CPU_ACCOUNTING_GEN", "VIRT_CPU_ACCOUNTING_NATIVE",
+            "NO_HZ_FULL",
+            "NO_HZ_IDLE",
+            "HZ_PERIODIC",
+            "RCU_NOCB_CPU",
+            "RCU_NOCB_CPU_DEFAULT_ALL",
+            "TICK_CPU_ACCOUNTING",
+            "VIRT_CPU_ACCOUNTING_GEN",
+            "VIRT_CPU_ACCOUNTING_NATIVE",
         )
         self.set_baseline_symbols(
-            HAVE_CONTEXT_TRACKING_USER="y", HAVE_VIRT_CPU_ACCOUNTING_GEN="y",
-            RCU_EXPERT="n", RCU_NOCB_CPU="y", RCU_NOCB_CPU_DEFAULT_ALL="y",
-            NO_HZ_FULL="y", NO_HZ_IDLE="n", HZ_PERIODIC="n",
-            TICK_CPU_ACCOUNTING="n", VIRT_CPU_ACCOUNTING_GEN="y",
+            HAVE_CONTEXT_TRACKING_USER="y",
+            HAVE_VIRT_CPU_ACCOUNTING_GEN="y",
+            RCU_EXPERT="n",
+            RCU_NOCB_CPU="y",
+            RCU_NOCB_CPU_DEFAULT_ALL="y",
+            NO_HZ_FULL="y",
+            NO_HZ_IDLE="n",
+            HZ_PERIODIC="n",
+            TICK_CPU_ACCOUNTING="n",
+            VIRT_CPU_ACCOUNTING_GEN="y",
             VIRT_CPU_ACCOUNTING_NATIVE="n",
         )
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
@@ -532,7 +654,7 @@ class ScriptTests(unittest.TestCase):
         self.assert_symbol("VIRT_CPU_ACCOUNTING_NATIVE", "n")
 
     def test_profiles_replace_frame_pointer_unwinder_with_orc(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             config X86_64
             \tbool
 
@@ -546,9 +668,12 @@ class ScriptTests(unittest.TestCase):
             config UNWINDER_GUESS
             \tbool "Guess unwinder"
             \tdepends on EXPERT
-        ''')
+        """)
         self.set_baseline_symbols(
-            X86_64="y", UNWINDER_FRAME_POINTER="y", UNWINDER_ORC="n", UNWINDER_GUESS="n",
+            X86_64="y",
+            UNWINDER_FRAME_POINTER="y",
+            UNWINDER_ORC="n",
+            UNWINDER_GUESS="n",
         )
         self.assert_success(self.run_script("--strict", "--optimization-profile=desktop"))
         self.assert_symbol("UNWINDER_ORC", "y")
@@ -565,7 +690,11 @@ class ScriptTests(unittest.TestCase):
         # The guess unwinder is the EXPERT choice with no runtime overhead.
         self.config.write_text(self.baseline)
         self.set_baseline_symbols(
-            X86_64="y", UNWINDER_GUESS="y", UNWINDER_FRAME_POINTER="n", UNWINDER_ORC="n", EXPERT="y",
+            X86_64="y",
+            UNWINDER_GUESS="y",
+            UNWINDER_FRAME_POINTER="n",
+            UNWINDER_ORC="n",
+            EXPERT="y",
         )
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         self.assert_symbol("UNWINDER_GUESS", "y")
@@ -575,24 +704,33 @@ class ScriptTests(unittest.TestCase):
         # A protected frame-pointer unwinder, or an explicit enable, wins.
         self.config.write_text(self.baseline)
         self.set_baseline_symbols(
-            X86_64="y", UNWINDER_FRAME_POINTER="y", UNWINDER_ORC="n", UNWINDER_GUESS="n",
+            X86_64="y",
+            UNWINDER_FRAME_POINTER="y",
+            UNWINDER_ORC="n",
+            UNWINDER_GUESS="n",
         )
-        self.assert_success(self.run_script(
-            "--strict", "--optimization-profile=server",
-            "--protected-config-symbols=UNWINDER_FRAME_POINTER",
-        ))
+        self.assert_success(
+            self.run_script(
+                "--strict",
+                "--optimization-profile=server",
+                "--protected-config-symbols=UNWINDER_FRAME_POINTER",
+            )
+        )
         self.assert_symbol("UNWINDER_FRAME_POINTER", "y")
         self.assert_symbol("UNWINDER_ORC", "n")
         self.config.write_text(self.baseline)
-        self.assert_success(self.run_script(
-            "--strict", "--optimization-profile=server",
-            "--enable-symbols=UNWINDER_FRAME_POINTER",
-        ))
+        self.assert_success(
+            self.run_script(
+                "--strict",
+                "--optimization-profile=server",
+                "--enable-symbols=UNWINDER_FRAME_POINTER",
+            )
+        )
         self.assert_symbol("UNWINDER_FRAME_POINTER", "y")
         self.assert_symbol("UNWINDER_ORC", "n")
 
     def test_profiles_enable_fast_crc(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             config CRC_OPTIMIZATIONS
             \tbool "Enable optimized CRC implementations" if EXPERT
             \tdepends on !UML
@@ -611,10 +749,15 @@ class ScriptTests(unittest.TestCase):
 
             config CRC32_BIT
             \tbool "Classic Algorithm"
-        ''')
+        """)
         self.set_baseline_symbols(
-            CRC_OPTIMIZATIONS="n", CRC32="y", UML="n",
-            CRC32_SARWATE="y", CRC32_SLICEBY8="n", CRC32_SLICEBY4="n", CRC32_BIT="n",
+            CRC_OPTIMIZATIONS="n",
+            CRC32="y",
+            UML="n",
+            CRC32_SARWATE="y",
+            CRC32_SLICEBY8="n",
+            CRC32_SLICEBY4="n",
+            CRC32_BIT="n",
         )
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         self.assert_symbol("CRC_OPTIMIZATIONS", "y")
@@ -635,11 +778,19 @@ class ScriptTests(unittest.TestCase):
         # An explicit choice wins, and UML cannot select CRC_OPTIMIZATIONS.
         self.config.write_text(self.baseline)
         self.set_baseline_symbols(
-            CRC32="y", CRC32_SARWATE="y", CRC32_SLICEBY8="n", CRC_OPTIMIZATIONS="n", UML="y",
+            CRC32="y",
+            CRC32_SARWATE="y",
+            CRC32_SLICEBY8="n",
+            CRC_OPTIMIZATIONS="n",
+            UML="y",
         )
-        self.assert_success(self.run_script(
-            "--strict", "--optimization-profile=server", "--enable-symbols=CRC32_SARWATE",
-        ))
+        self.assert_success(
+            self.run_script(
+                "--strict",
+                "--optimization-profile=server",
+                "--enable-symbols=CRC32_SARWATE",
+            )
+        )
         self.assert_symbol("CRC32_SARWATE", "y")
         self.assert_symbol("CRC32_SLICEBY8", "n")
         self.assert_symbol("CRC_OPTIMIZATIONS", "n")
@@ -651,13 +802,32 @@ class ScriptTests(unittest.TestCase):
         self.assertNotIn("CRC32_SLICEBY8", result.stdout)
 
     def test_explicit_controls_override_profile_in_strict_mode(self):
-        self.add_symbols("PREEMPT_NONE", "PREEMPT_VOLUNTARY", "PREEMPT", "PREEMPT_LAZY",
-                         "PREEMPT_DYNAMIC", "PREEMPT_RT", "NO_HZ_FULL", "NO_HZ_IDLE", "HZ_PERIODIC",
-                         "TRANSPARENT_HUGEPAGE", "TRANSPARENT_HUGEPAGE_ALWAYS",
-                         "TRANSPARENT_HUGEPAGE_MADVISE", "TRANSPARENT_HUGEPAGE_NEVER", "NUMA_BALANCING")
-        result = self.run_script("--strict", "--optimization-profile=server", "--preemption=lazy",
-                                 "--preempt-dynamic=on", "--tick-mode=periodic", "--thp=off",
-                                 "--zswap=off", "--numa-balancing=off")
+        self.add_symbols(
+            "PREEMPT_NONE",
+            "PREEMPT_VOLUNTARY",
+            "PREEMPT",
+            "PREEMPT_LAZY",
+            "PREEMPT_DYNAMIC",
+            "PREEMPT_RT",
+            "NO_HZ_FULL",
+            "NO_HZ_IDLE",
+            "HZ_PERIODIC",
+            "TRANSPARENT_HUGEPAGE",
+            "TRANSPARENT_HUGEPAGE_ALWAYS",
+            "TRANSPARENT_HUGEPAGE_MADVISE",
+            "TRANSPARENT_HUGEPAGE_NEVER",
+            "NUMA_BALANCING",
+        )
+        result = self.run_script(
+            "--strict",
+            "--optimization-profile=server",
+            "--preemption=lazy",
+            "--preempt-dynamic=on",
+            "--tick-mode=periodic",
+            "--thp=off",
+            "--zswap=off",
+            "--numa-balancing=off",
+        )
         self.assert_success(result)
         self.assert_symbol("PREEMPT_LAZY", "y")
         self.assert_symbol("PREEMPT_DYNAMIC", "y")
@@ -668,28 +838,66 @@ class ScriptTests(unittest.TestCase):
 
     def test_realtime_profile_clears_disabled_children(self):
         self.add_symbols("PSI", "PSI_DEFAULT_DISABLED")
-        result = self.run_script("--strict", "--all-optimizations", "--optimization-profile=realtime",
-                                 env={"DROP_SYMBOLS": "PSI_DEFAULT_DISABLED ZSWAP_DEFAULT_ON ZSWAP_COMPRESSOR_DEFAULT_LZO"})
+        result = self.run_script(
+            "--strict",
+            "--all-optimizations",
+            "--optimization-profile=realtime",
+            env={"DROP_SYMBOLS": "PSI_DEFAULT_DISABLED ZSWAP_DEFAULT_ON ZSWAP_COMPRESSOR_DEFAULT_LZO"},
+        )
         self.assert_success(result)
         self.assert_symbol("PSI", "n")
         self.assert_symbol("PSI_DEFAULT_DISABLED", "n")
         self.assert_symbol("ZSWAP", "n")
 
     def test_keep_controls_preserve_baseline(self):
-        self.add_symbols("PREEMPT", "PREEMPT_DYNAMIC", "NO_HZ_IDLE", "TRANSPARENT_HUGEPAGE",
-                         "LRU_GEN", "ZRAM", "NUMA_BALANCING", "RANDOM_KMALLOC_CACHES", "IO_URING")
-        self.set_baseline_symbols(PREEMPT="y", PREEMPT_DYNAMIC="n", NO_HZ_IDLE="y",
-                                  TRANSPARENT_HUGEPAGE="y", LRU_GEN="y", ZRAM="m",
-                                  NUMA_BALANCING="n", RANDOM_KMALLOC_CACHES="y", IO_URING="y")
-        controls = ["preemption", "preempt-dynamic", "tick-mode", "thp", "lru-gen", "zswap",
-                    "zswap-compressor", "zram", "zram-compressor", "numa-balancing",
-                    "kmalloc-partition", "tcp-congestion", "default-qdisc", "io-uring"]
+        self.add_symbols(
+            "PREEMPT",
+            "PREEMPT_DYNAMIC",
+            "NO_HZ_IDLE",
+            "TRANSPARENT_HUGEPAGE",
+            "LRU_GEN",
+            "ZRAM",
+            "NUMA_BALANCING",
+            "RANDOM_KMALLOC_CACHES",
+            "IO_URING",
+        )
+        self.set_baseline_symbols(
+            PREEMPT="y",
+            PREEMPT_DYNAMIC="n",
+            NO_HZ_IDLE="y",
+            TRANSPARENT_HUGEPAGE="y",
+            LRU_GEN="y",
+            ZRAM="m",
+            NUMA_BALANCING="n",
+            RANDOM_KMALLOC_CACHES="y",
+            IO_URING="y",
+        )
+        controls = [
+            "preemption",
+            "preempt-dynamic",
+            "tick-mode",
+            "thp",
+            "lru-gen",
+            "zswap",
+            "zswap-compressor",
+            "zram",
+            "zram-compressor",
+            "numa-balancing",
+            "kmalloc-partition",
+            "tcp-congestion",
+            "default-qdisc",
+            "io-uring",
+        ]
         self.assert_success(self.run_script("--strict", *(f"--{name}=keep" for name in controls)))
         self.assertEqual(self.config.read_text(), self.baseline)
 
     def test_thp_off_and_never_are_distinct(self):
-        self.add_symbols("TRANSPARENT_HUGEPAGE", "TRANSPARENT_HUGEPAGE_ALWAYS",
-                         "TRANSPARENT_HUGEPAGE_MADVISE", "TRANSPARENT_HUGEPAGE_NEVER")
+        self.add_symbols(
+            "TRANSPARENT_HUGEPAGE",
+            "TRANSPARENT_HUGEPAGE_ALWAYS",
+            "TRANSPARENT_HUGEPAGE_MADVISE",
+            "TRANSPARENT_HUGEPAGE_NEVER",
+        )
         for mode in ["always", "madvise", "never", "off"]:
             with self.subTest(mode=mode):
                 self.assert_success(self.run_script("--strict", f"--thp={mode}"))
@@ -710,8 +918,9 @@ class ScriptTests(unittest.TestCase):
         self.add_symbols("SWAP", *(f"ZSWAP_COMPRESSOR_DEFAULT_{a.upper()}" for a in algorithms))
         for algorithm in algorithms:
             with self.subTest(algorithm=algorithm):
-                self.assert_success(self.run_script("--strict", "--all-optimizations",
-                                                     "--zswap=on", f"--zswap-compressor={algorithm}"))
+                self.assert_success(
+                    self.run_script("--strict", "--all-optimizations", "--zswap=on", f"--zswap-compressor={algorithm}")
+                )
                 self.assert_symbol("ZSWAP", "y")
                 self.assert_symbol("ZSWAP_DEFAULT_ON", "y")
                 for other in algorithms:
@@ -720,15 +929,13 @@ class ScriptTests(unittest.TestCase):
     def test_compression_preset_enables_swap_without_an_optimization_profile(self):
         self.add_symbols("SWAP")
         self.set_baseline_symbols(SWAP="n")
-        self.assert_success(self.run_script("--strict", "--all-optimizations",
-                                            "--optimization-profile=none"))
+        self.assert_success(self.run_script("--strict", "--all-optimizations", "--optimization-profile=none"))
         self.assert_symbol("SWAP", "y")
         self.assert_symbol("ZSWAP", "y")
         self.assert_symbol("ZSWAP_DEFAULT_ON", "y")
 
     def test_zram_module_and_compressor(self):
-        self.add_symbols("ZRAM", "ZRAM_BACKEND_LZO", "ZRAM_BACKEND_ZSTD",
-                         "ZRAM_DEF_COMP_LZORLE", "ZRAM_DEF_COMP_ZSTD")
+        self.add_symbols("ZRAM", "ZRAM_BACKEND_LZO", "ZRAM_BACKEND_ZSTD", "ZRAM_DEF_COMP_LZORLE", "ZRAM_DEF_COMP_ZSTD")
         self.set_baseline_symbols(MODULES="y", ZRAM="m", ZRAM_DEF_COMP_LZORLE="y")
         self.assert_success(self.run_script("--strict", "--zram-compressor=zstd"))
         self.assert_symbol("ZRAM", "m")
@@ -777,14 +984,25 @@ class ScriptTests(unittest.TestCase):
 
     def test_kconfig_rejects_typed_mode_without_compiler_capability(self):
         self.add_symbols("KMALLOC_PARTITION_CACHES", "KMALLOC_PARTITION_RANDOM", "KMALLOC_PARTITION_TYPED")
-        result = self.run_script("--strict", "--kmalloc-partition=typed",
-                                 env={"DROP_SYMBOLS": "KMALLOC_PARTITION_TYPED"})
+        result = self.run_script(
+            "--strict", "--kmalloc-partition=typed", env={"DROP_SYMBOLS": "KMALLOC_PARTITION_TYPED"}
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assert_untouched()
 
     def test_tcp_algorithm_and_bbr_fq_support(self):
-        self.add_symbols("NET", "INET", "TCP_CONG_ADVANCED", "TCP_CONG_CUBIC", "TCP_CONG_BBR",
-                         "NET_SCHED", "NET_SCH_FQ", "DEFAULT_CUBIC", "DEFAULT_BBR", "DEFAULT_RENO")
+        self.add_symbols(
+            "NET",
+            "INET",
+            "TCP_CONG_ADVANCED",
+            "TCP_CONG_CUBIC",
+            "TCP_CONG_BBR",
+            "NET_SCHED",
+            "NET_SCH_FQ",
+            "DEFAULT_CUBIC",
+            "DEFAULT_BBR",
+            "DEFAULT_RENO",
+        )
         for algorithm in ["cubic", "bbr", "reno"]:
             with self.subTest(algorithm=algorithm):
                 self.assert_success(self.run_script("--strict", f"--tcp-congestion={algorithm}"))
@@ -797,7 +1015,10 @@ class ScriptTests(unittest.TestCase):
     def test_default_qdisc_control_and_dependencies(self):
         qdiscs = ["pfifo_fast", "fq", "fq_codel", "fq_pie", "codel", "sfq"]
         self.add_symbols(
-            "NET", "NET_SCHED", "NET_SCH_DEFAULT", "NET_SCH_PIE",
+            "NET",
+            "NET_SCHED",
+            "NET_SCH_DEFAULT",
+            "NET_SCH_PIE",
             *(f"NET_SCH_{q.upper()}" for q in qdiscs if q != "pfifo_fast"),
             *(f"DEFAULT_{q.upper()}" for q in qdiscs),
         )
@@ -819,7 +1040,8 @@ class ScriptTests(unittest.TestCase):
         before = self.config.read_bytes()
         backups = sorted(self.tree.glob(".config.bak.*"))
         result = self.run_script(
-            "--strict", "--default-qdisc=fq_codel",
+            "--strict",
+            "--default-qdisc=fq_codel",
             "--protected-config-symbols=DEFAULT_PFIFO_FAST",
         )
         self.assertNotEqual(result.returncode, 0)
@@ -848,15 +1070,20 @@ class ScriptTests(unittest.TestCase):
     def test_expanded_pruning(self):
         # Prompts intentionally avoid the old discovery keywords.
         with (self.tree / "Kconfig").open("a") as stream:
-            for sym, prompt in [("RV", "Runtime Verification"), ("SLUB_STATS", "Enable performance statistics"),
-                                ("ZRAM_MEMORY_TRACKING", "Track zRam block status"),
-                                ("IO_URING_MOCK_FILE", "Enable io_uring mock files (Experimental)")]:
+            for sym, prompt in [
+                ("RV", "Runtime Verification"),
+                ("SLUB_STATS", "Enable performance statistics"),
+                ("ZRAM_MEMORY_TRACKING", "Track zRam block status"),
+                ("IO_URING_MOCK_FILE", "Enable io_uring mock files (Experimental)"),
+            ]:
                 stream.write(f'\nconfig {sym}\n\tbool "{prompt}"\n')
         self.set_baseline_symbols(RV="y", SLUB_STATS="y", ZRAM_MEMORY_TRACKING="y", IO_URING_MOCK_FILE="y")
-        for args, disabled in [(["--prune-runtime-verification"], ["RV"]),
-                               (["--prune-observability"], ["RV"]),
-                               (["--prune-debug-trace"], ["RV", "SLUB_STATS", "ZRAM_MEMORY_TRACKING"]),
-                               (["--prune-selftest"], ["IO_URING_MOCK_FILE"])]:
+        for args, disabled in [
+            (["--prune-runtime-verification"], ["RV"]),
+            (["--prune-observability"], ["RV"]),
+            (["--prune-debug-trace"], ["RV", "SLUB_STATS", "ZRAM_MEMORY_TRACKING"]),
+            (["--prune-selftest"], ["IO_URING_MOCK_FILE"]),
+        ]:
             with self.subTest(args=args):
                 self.config.write_text(self.baseline)
                 self.assert_success(self.run_script("--strict", *args))
@@ -882,8 +1109,9 @@ class ScriptTests(unittest.TestCase):
     def test_protected_mixed_case_symbol_is_preserved(self):
         self.add_symbols("SND_SOC_AMD_ACP3x")
         self.set_baseline_symbols(SND_SOC_AMD_ACP3x="m")
-        result = self.run_script("--strict", "--protected-config-symbols=SND_SOC_AMD_ACP3x",
-                                 "--disable-symbols=SND_SOC_AMD_ACP3x")
+        result = self.run_script(
+            "--strict", "--protected-config-symbols=SND_SOC_AMD_ACP3x", "--disable-symbols=SND_SOC_AMD_ACP3x"
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("CONFIG_SND_SOC_AMD_ACP3x requested=n final=m", result.stderr)
         self.assert_untouched()
@@ -894,8 +1122,11 @@ class ScriptTests(unittest.TestCase):
         self.assert_success(self.run_script("--strict", "--module-symbols=ZRAM", "--enable-symbols=IO_URING"))
         self.assert_symbol("ZRAM", "m")
         self.assert_symbol("IO_URING", "y")
-        for args in [("--disable-symbols=ZRAM", "--enable-symbols=ZRAM"),
-                     ("--disable-symbols=ZRAM;id",), ("--strict", "--module-symbols=IO_URING")]:
+        for args in [
+            ("--disable-symbols=ZRAM", "--enable-symbols=ZRAM"),
+            ("--disable-symbols=ZRAM;id",),
+            ("--strict", "--module-symbols=IO_URING"),
+        ]:
             with self.subTest(args=args):
                 before = self.config.read_bytes()
                 result = self.run_script(*args)
@@ -904,7 +1135,7 @@ class ScriptTests(unittest.TestCase):
 
     def test_pruning_skips_hidden_capabilities_integers_and_guarded_prompts(self):
         with (self.tree / "Kconfig").open("a") as stream:
-            stream.write('''
+            stream.write("""
 menu "Debugging"
 config ARCH_HAS_DEBUG_VM_PGTABLE
     bool "Architecture debug capability"
@@ -919,9 +1150,14 @@ config SLUB_DEBUG
 config RealDebug_x
     bool "Device debug"
 endmenu
-''')
-        self.set_baseline_symbols(ARCH_HAS_DEBUG_VM_PGTABLE="y", INTERNAL_DEBUG="y",
-                                  BOOTPARAM_HUNG_TASK_PANIC="3", SLUB_DEBUG="y", RealDebug_x="y")
+""")
+        self.set_baseline_symbols(
+            ARCH_HAS_DEBUG_VM_PGTABLE="y",
+            INTERNAL_DEBUG="y",
+            BOOTPARAM_HUNG_TASK_PANIC="3",
+            SLUB_DEBUG="y",
+            RealDebug_x="y",
+        )
         self.assert_success(self.run_script("--strict", "--prune-debug-trace"))
         for sym in ("ARCH_HAS_DEBUG_VM_PGTABLE", "INTERNAL_DEBUG", "SLUB_DEBUG"):
             self.assert_symbol(sym, "y")
@@ -944,22 +1180,34 @@ endmenu
         self.assert_symbol("EARLY_PRINTK", "n")
 
     def test_pattern_discovery_ignores_foreign_architecture_prompts(self):
-        self.add_kconfig('''
+        self.add_kconfig(
+            """
             config EARLY_PRINTK
             \tbool "Early printk" if EXPERT
-        ''', path="arch/x86/Kconfig.debug")
-        self.add_kconfig('''
+        """,
+            path="arch/x86/Kconfig.debug",
+        )
+        self.add_kconfig(
+            """
             config EARLY_PRINTK
             \tbool "Activate early kernel debugging"
-        ''', path="arch/nios2/Kconfig.debug")
-        self.add_kconfig('''
+        """,
+            path="arch/nios2/Kconfig.debug",
+        )
+        self.add_kconfig(
+            """
             config CPU_BIG_ENDIAN
             \tbool "Build big-endian kernel (DEPRECATED)"
-        ''', path="arch/arm/mm/Kconfig")
-        self.add_kconfig('''
+        """,
+            path="arch/arm/mm/Kconfig",
+        )
+        self.add_kconfig(
+            """
             config CPU_BIG_ENDIAN
             \tbool "Build big endian kernel"
-        ''', path="arch/powerpc/Kconfig")
+        """,
+            path="arch/powerpc/Kconfig",
+        )
         self.set_baseline_symbols(EARLY_PRINTK="y", EXPERT="y")
         self.assert_success(self.run_script("--strict", "--prune-debug-trace", env={"ARCH": "x86"}))
         self.assert_symbol("EARLY_PRINTK", "y")
@@ -968,7 +1216,7 @@ endmenu
         self.assert_symbol("CPU_BIG_ENDIAN", "y")
 
     def test_hardening_pruning_selects_none_choices_and_disables_runtime_toggles(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             menu "Kernel hardening options"
             config INIT_STACK_NONE
             \tbool "no automatic stack variable initialization (weakest)"
@@ -987,11 +1235,16 @@ endmenu
             config KSTACK_ERASE_RUNTIME_DISABLE
             \tbool "Allow runtime disabling of kernel stack erasing"
             endmenu
-        ''')
+        """)
         self.set_baseline_symbols(
-            INIT_STACK_NONE="n", INIT_STACK_ALL_ZERO="y", INIT_STACK_ALL_PATTERN="n",
-            RANDSTRUCT_NONE="n", RANDSTRUCT_FULL="y", RANDSTRUCT_PERFORMANCE="n",
-            KSTACK_ERASE="y", KSTACK_ERASE_RUNTIME_DISABLE="n",
+            INIT_STACK_NONE="n",
+            INIT_STACK_ALL_ZERO="y",
+            INIT_STACK_ALL_PATTERN="n",
+            RANDSTRUCT_NONE="n",
+            RANDSTRUCT_FULL="y",
+            RANDSTRUCT_PERFORMANCE="n",
+            KSTACK_ERASE="y",
+            KSTACK_ERASE_RUNTIME_DISABLE="n",
         )
         self.assert_success(self.run_script("--strict", "--prune-hardening"))
         self.assert_symbol("INIT_STACK_NONE", "y")
@@ -1002,27 +1255,31 @@ endmenu
         self.assert_symbol("KSTACK_ERASE_RUNTIME_DISABLE", "n")
         # A protected hardening choice member prevents selecting the NONE sibling.
         self.config.write_text(self.baseline)
-        self.assert_success(self.run_script(
-            "--strict", "--prune-hardening", "--protected-config-symbols=INIT_STACK_ALL_ZERO",
-        ))
+        self.assert_success(
+            self.run_script(
+                "--strict",
+                "--prune-hardening",
+                "--protected-config-symbols=INIT_STACK_ALL_ZERO",
+            )
+        )
         self.assert_symbol("INIT_STACK_ALL_ZERO", "y")
         self.assert_symbol("INIT_STACK_NONE", "n")
         self.assert_symbol("RANDSTRUCT_NONE", "y")
 
     def test_inverse_disable_excludes_legacy_spi_nor_swp_and_keeps_crypto_tests(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             config MTD_SPI_NOR_SWP_DISABLE
             \tbool "Disable SWP on any flashes (legacy behavior)"
             config CRYPTO_MANAGER_DISABLE_TESTS
             \tbool "Disable run-time self tests"
-        ''')
+        """)
         self.set_baseline_symbols(MTD_SPI_NOR_SWP_DISABLE="y", CRYPTO_MANAGER_DISABLE_TESTS="n")
         self.assert_success(self.run_script("--strict", "--prune-legacy", "--prune-selftest"))
         self.assert_symbol("MTD_SPI_NOR_SWP_DISABLE", "n")
         self.assert_symbol("CRYPTO_MANAGER_DISABLE_TESTS", "y")
 
     def test_debug_coverage_observability_pruning_respects_choice_parents(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             menu "Compile-time checks and compiler options"
             config DEBUG_INFO_NONE
             \tbool "Disable debug information"
@@ -1035,32 +1292,52 @@ endmenu
             \tbool "No branch profiling"
             config PROFILE_ALL_BRANCHES
             \tbool "Profile all if conditionals"
-        ''')
+        """)
         # When DEBUG_KERNEL and FTRACE are off, neither NONE choice should be requested.
         self.set_baseline_symbols(
-            DEBUG_KERNEL="n", DEBUG_INFO_NONE="n", DEBUG_INFO_DWARF5="n",
-            FTRACE="n", BRANCH_PROFILE_NONE="n", PROFILE_ALL_BRANCHES="n",
+            DEBUG_KERNEL="n",
+            DEBUG_INFO_NONE="n",
+            DEBUG_INFO_DWARF5="n",
+            FTRACE="n",
+            BRANCH_PROFILE_NONE="n",
+            PROFILE_ALL_BRANCHES="n",
         )
-        self.assert_success(self.run_script("--strict", "--prune-coverage",
-                                            env={"REMOVE_SYMBOLS": "DEBUG_INFO_NONE BRANCH_PROFILE_NONE"}))
-        self.assert_success(self.run_script("--strict", "--prune-observability",
-                                            env={"REMOVE_SYMBOLS": "BRANCH_PROFILE_NONE"}))
+        self.assert_success(
+            self.run_script(
+                "--strict", "--prune-coverage", env={"REMOVE_SYMBOLS": "DEBUG_INFO_NONE BRANCH_PROFILE_NONE"}
+            )
+        )
+        self.assert_success(
+            self.run_script("--strict", "--prune-observability", env={"REMOVE_SYMBOLS": "BRANCH_PROFILE_NONE"})
+        )
         # When DEBUG_KERNEL stays on (protected), PRUNE_DEBUG_TRACE selects DEBUG_INFO_NONE.
         self.set_baseline_symbols(
-            DEBUG_KERNEL="y", DEBUG_INFO_NONE="n", DEBUG_INFO_DWARF5="y",
-            FTRACE="y", BRANCH_PROFILE_NONE="n", PROFILE_ALL_BRANCHES="y",
+            DEBUG_KERNEL="y",
+            DEBUG_INFO_NONE="n",
+            DEBUG_INFO_DWARF5="y",
+            FTRACE="y",
+            BRANCH_PROFILE_NONE="n",
+            PROFILE_ALL_BRANCHES="y",
         )
-        self.assert_success(self.run_script(
-            "--strict", "--prune-debug-trace", "--protected-config-symbols=DEBUG_KERNEL",
-        ))
+        self.assert_success(
+            self.run_script(
+                "--strict",
+                "--prune-debug-trace",
+                "--protected-config-symbols=DEBUG_KERNEL",
+            )
+        )
         self.assert_symbol("DEBUG_KERNEL", "y")
         self.assert_symbol("DEBUG_INFO_NONE", "y")
         self.assert_symbol("DEBUG_INFO_DWARF5", "n")
         # When FTRACE stays on (protected), PRUNE_OBSERVABILITY selects BRANCH_PROFILE_NONE.
         self.config.write_text(self.baseline)
-        self.assert_success(self.run_script(
-            "--strict", "--prune-observability", "--protected-config-symbols=FTRACE",
-        ))
+        self.assert_success(
+            self.run_script(
+                "--strict",
+                "--prune-observability",
+                "--protected-config-symbols=FTRACE",
+            )
+        )
         self.assert_symbol("FTRACE", "y")
         self.assert_symbol("BRANCH_PROFILE_NONE", "y")
         self.assert_symbol("PROFILE_ALL_BRANCHES", "n")
@@ -1078,15 +1355,19 @@ endmenu
         ):
             with self.subTest(extra=extra):
                 self.config.write_text(self.baseline)
-                self.assert_success(self.run_script(
-                    "--strict", "--prune-coverage", extra,
-                    env={"REMOVE_SYMBOLS": removed},
-                ))
+                self.assert_success(
+                    self.run_script(
+                        "--strict",
+                        "--prune-coverage",
+                        extra,
+                        env={"REMOVE_SYMBOLS": removed},
+                    )
+                )
                 self.assert_symbol("FTRACE", "n")
 
     def test_legacy_pruning_preserves_af_alg_application_abi(self):
         with (self.tree / "Kconfig").open("a") as stream:
-            stream.write('''
+            stream.write("""
 config CRYPTO_USER_API
     tristate
 config CRYPTO_USER_API_SKCIPHER
@@ -1095,9 +1376,10 @@ config CRYPTO_USER_API_ENABLE_OBSOLETE
     bool "Obsolete cryptographic algorithms"
 config OLD_DRIVER
     tristate "Obsolete device driver"
-''')
-        self.set_baseline_symbols(CRYPTO_USER_API="y", CRYPTO_USER_API_SKCIPHER="m",
-                                  CRYPTO_USER_API_ENABLE_OBSOLETE="y", OLD_DRIVER="m")
+""")
+        self.set_baseline_symbols(
+            CRYPTO_USER_API="y", CRYPTO_USER_API_SKCIPHER="m", CRYPTO_USER_API_ENABLE_OBSOLETE="y", OLD_DRIVER="m"
+        )
         self.assert_success(self.run_script("--strict", "--prune-legacy"))
         self.assert_symbol("CRYPTO_USER_API", "y")
         self.assert_symbol("CRYPTO_USER_API_SKCIPHER", "m")
@@ -1105,7 +1387,7 @@ config OLD_DRIVER
         self.assert_symbol("OLD_DRIVER", "n")
 
     def test_pruning_stops_at_commented_menu_and_condition_boundaries(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             menu "Memory debugging"
             config INSIDE_MENU
                 bool "Memory checks"
@@ -1120,9 +1402,10 @@ config OLD_DRIVER
             endif # DIAGNOSTICS
             config OUTSIDE_CONDITION
                 bool "Keep this setting"
-        ''')
-        self.set_baseline_symbols(INSIDE_MENU="y", STRICT_DEVMEM="y", DIAGNOSTICS="y",
-                                  INSIDE_CONDITION="y", OUTSIDE_CONDITION="y")
+        """)
+        self.set_baseline_symbols(
+            INSIDE_MENU="y", STRICT_DEVMEM="y", DIAGNOSTICS="y", INSIDE_CONDITION="y", OUTSIDE_CONDITION="y"
+        )
         self.assert_success(self.run_script("--strict", "--prune-debug-trace"))
         for sym in ("INSIDE_MENU", "INSIDE_CONDITION", "DIAGNOSTICS"):
             self.assert_symbol(sym, "n")
@@ -1131,7 +1414,7 @@ config OLD_DRIVER
 
     def test_pruning_preserves_transitive_selects_from_retained_features(self):
         with (self.tree / "Kconfig").open("a") as stream:
-            stream.write('''
+            stream.write("""
 config ACTIVE_DRIVER
     bool "Required driver"
     select DEBUG_HELPER
@@ -1145,9 +1428,10 @@ config UNUSED_DEBUG_DRIVER
     select UNUSED_DEBUG_HELPER
 config UNUSED_DEBUG_HELPER
     bool "Debug helper"
-''')
-        self.set_baseline_symbols(ACTIVE_DRIVER="y", DEBUG_HELPER="y", DEBUG_LEAF="y",
-                                  UNUSED_DEBUG_DRIVER="y", UNUSED_DEBUG_HELPER="y")
+""")
+        self.set_baseline_symbols(
+            ACTIVE_DRIVER="y", DEBUG_HELPER="y", DEBUG_LEAF="y", UNUSED_DEBUG_DRIVER="y", UNUSED_DEBUG_HELPER="y"
+        )
         self.assert_success(self.run_script("--strict", "--prune-debug-trace"))
         for sym in ("ACTIVE_DRIVER", "DEBUG_HELPER", "DEBUG_LEAF"):
             self.assert_symbol(sym, "y")
@@ -1163,7 +1447,7 @@ config UNUSED_DEBUG_HELPER
 
     def test_single_escaped_quotes_menus_and_def_bool_prompts(self):
         with (self.tree / "Kconfig").open("a") as stream:
-            stream.write(r'''
+            stream.write(r"""
 config NETFILTER_XT_MATCH_DCCP
     tristate '"dccp" protocol match support (DEPRECATED)'
 config QUOTED_LEGACY
@@ -1193,20 +1477,47 @@ choice
 config CHOICE_ITEM
     bool 'Current ABI'
 endchoice
-''')
-        self.set_baseline_symbols(NETFILTER_XT_MATCH_DCCP="m", QUOTED_LEGACY="y", GUARDED_LEGACY="y",
-                                  EXPLICIT_PROMPT="y", HIDDEN_LEGACY="y", MENU_CHILD="y", REPLACEMENT="y",
-                                  BEFORE_CHOICE="y", CHOICE_ITEM="y", HIDDEN_QUOTED_DEFAULT="y", EXPERT="n")
+""")
+        self.set_baseline_symbols(
+            NETFILTER_XT_MATCH_DCCP="m",
+            QUOTED_LEGACY="y",
+            GUARDED_LEGACY="y",
+            EXPLICIT_PROMPT="y",
+            HIDDEN_LEGACY="y",
+            MENU_CHILD="y",
+            REPLACEMENT="y",
+            BEFORE_CHOICE="y",
+            CHOICE_ITEM="y",
+            HIDDEN_QUOTED_DEFAULT="y",
+            EXPERT="n",
+        )
         self.assert_success(self.run_script("--strict", "--prune-legacy"))
         for sym in ("NETFILTER_XT_MATCH_DCCP", "QUOTED_LEGACY", "EXPLICIT_PROMPT", "MENU_CHILD"):
             self.assert_symbol(sym, "n")
-        for sym in ("GUARDED_LEGACY", "HIDDEN_LEGACY", "REPLACEMENT", "BEFORE_CHOICE", "CHOICE_ITEM", "HIDDEN_QUOTED_DEFAULT"):
+        for sym in (
+            "GUARDED_LEGACY",
+            "HIDDEN_LEGACY",
+            "REPLACEMENT",
+            "BEFORE_CHOICE",
+            "CHOICE_ITEM",
+            "HIDDEN_QUOTED_DEFAULT",
+        ):
             self.assert_symbol(sym, "y")
 
     def test_reviewed_help_only_rules_and_expert_visibility(self):
-        symbols = ("GPIO_CDEV_V1", "SND_HDA_CTL_DEV_ID", "MODULE_FORCE_LOAD", "MODULE_FORCE_UNLOAD",
-                   "NFSD_FLEXFILELAYOUT", "CXL_MEM_RAW_COMMANDS", "I2C_AT91_SLAVE_EXPERIMENTAL",
-                   "CRYPTO_BENCHMARK", "MMC_TEST", "IOMMUFD_TEST", "HVC_UDBG")
+        symbols = (
+            "GPIO_CDEV_V1",
+            "SND_HDA_CTL_DEV_ID",
+            "MODULE_FORCE_LOAD",
+            "MODULE_FORCE_UNLOAD",
+            "NFSD_FLEXFILELAYOUT",
+            "CXL_MEM_RAW_COMMANDS",
+            "I2C_AT91_SLAVE_EXPERIMENTAL",
+            "CRYPTO_BENCHMARK",
+            "MMC_TEST",
+            "IOMMUFD_TEST",
+            "HVC_UDBG",
+        )
         self.add_symbols(*symbols)
         with (self.tree / "Kconfig").open("a") as stream:
             stream.write('\nconfig SGETMASK_SYSCALL\n bool "sgetmask/ssetmask syscalls" if EXPERT\n')
@@ -1226,54 +1537,83 @@ endchoice
         self.set_baseline_symbols(NFSD_FLEXFILELAYOUT="y")
         self.assert_success(self.run_script("--strict", "--applications=nfs-server", "--prune-dangerous"))
         self.assert_symbol("NFSD_FLEXFILELAYOUT", "n")
-        self.assert_success(self.run_script("--strict", "--applications=nfs-server", "--prune-dangerous",
-                                            "--enable-symbols=NFSD_FLEXFILELAYOUT"))
+        self.assert_success(
+            self.run_script(
+                "--strict", "--applications=nfs-server", "--prune-dangerous", "--enable-symbols=NFSD_FLEXFILELAYOUT"
+            )
+        )
         self.assert_symbol("NFSD_FLEXFILELAYOUT", "y")
 
     def test_risk_controls_keep_inversion_and_override_pruning(self):
-        symbols = ("MODULES", "MODULE_UNLOAD", "MODULE_FORCE_LOAD", "MODULE_FORCE_UNLOAD",
-                   "NFS_FS", "NFS_DISABLE_UDP_SUPPORT", "CRYPTO_USER_API_ENABLE_OBSOLETE", "CRYPTO_USER_API_HASH")
+        symbols = (
+            "MODULES",
+            "MODULE_UNLOAD",
+            "MODULE_FORCE_LOAD",
+            "MODULE_FORCE_UNLOAD",
+            "NFS_FS",
+            "NFS_DISABLE_UDP_SUPPORT",
+            "CRYPTO_USER_API_ENABLE_OBSOLETE",
+            "CRYPTO_USER_API_HASH",
+        )
         self.add_symbols(*symbols)
         self.set_baseline_symbols(**dict.fromkeys(symbols, "y"))
         self.set_baseline_symbols(NFS_FS="m", NFS_DISABLE_UDP_SUPPORT="n")
         before = self.config.read_bytes()
         self.assert_success(self.run_script("--strict"))
         self.assertEqual(self.config.read_bytes(), before)
-        self.assert_success(self.run_script("--strict", "--module-force-load=off", "--module-force-unload=off",
-                                            "--nfs-udp=off", "--obsolete-crypto=off"))
+        self.assert_success(
+            self.run_script(
+                "--strict",
+                "--module-force-load=off",
+                "--module-force-unload=off",
+                "--nfs-udp=off",
+                "--obsolete-crypto=off",
+            )
+        )
         for sym in ("MODULE_FORCE_LOAD", "MODULE_FORCE_UNLOAD", "CRYPTO_USER_API_ENABLE_OBSOLETE"):
             self.assert_symbol(sym, "n")
         self.assert_symbol("NFS_DISABLE_UDP_SUPPORT", "y")
         self.assert_symbol("CRYPTO_USER_API_HASH", "y")
-        self.assert_success(self.run_script("--strict", "--prune-dangerous", "--module-force-load=on",
-                                            "--module-force-unload=on", "--nfs-udp=on"))
+        self.assert_success(
+            self.run_script(
+                "--strict", "--prune-dangerous", "--module-force-load=on", "--module-force-unload=on", "--nfs-udp=on"
+            )
+        )
         self.assert_symbol("MODULE_FORCE_LOAD", "y")
         self.assert_symbol("MODULE_FORCE_UNLOAD", "y")
         self.assert_symbol("NFS_DISABLE_UDP_SUPPORT", "n")
 
     def test_risk_controls_reject_missing_parents_invalid_modes_and_protection(self):
         self.add_symbols("MODULE_FORCE_LOAD", "MODULE_FORCE_UNLOAD", "NFS_DISABLE_UDP_SUPPORT")
-        for flag in ("--module-force-load=on", "--module-force-unload=on", "--nfs-udp=off", "--obsolete-crypto=off",
-                     "--module-force-load=invalid", "--nfs-udp=auto"):
+        for flag in (
+            "--module-force-load=on",
+            "--module-force-unload=on",
+            "--nfs-udp=off",
+            "--obsolete-crypto=off",
+            "--module-force-load=invalid",
+            "--nfs-udp=auto",
+        ):
             with self.subTest(flag=flag):
                 result = self.run_script("--strict", flag)
                 self.assertNotEqual(result.returncode, 0)
                 self.assert_untouched()
         self.set_baseline_symbols(MODULE_FORCE_UNLOAD="y")
         before = self.config.read_bytes()
-        result = self.run_script("--strict", "--module-force-unload=off", "--protected-config-symbols=MODULE_FORCE_UNLOAD")
+        result = self.run_script(
+            "--strict", "--module-force-unload=off", "--protected-config-symbols=MODULE_FORCE_UNLOAD"
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.config.read_bytes(), before)
 
     def test_deprecated_alias_migration_preserves_replacement_and_protection(self):
         with (self.tree / "Kconfig").open("a") as stream:
-            stream.write('''
+            stream.write("""
 config HID_THINGM
     tristate "ThingM blink(1) USB RGB LED"
     select HID_LED
 config HID_LED
     tristate "USB LED support"
-''')
+""")
         self.set_baseline_symbols(HID_THINGM="m", HID_LED="y")
         self.assert_success(self.run_script("--strict", "--prune-legacy"))
         self.assert_symbol("HID_THINGM", "n")
@@ -1311,8 +1651,7 @@ config HID_LED
         self.assert_untouched()
 
     def test_config_tool_failure_rolls_back(self):
-        result = self.run_script("--prune-sanitizers", "--sched-cache=on",
-                                 env={"FAIL_CONFIG": "SCHED_CACHE"})
+        result = self.run_script("--prune-sanitizers", "--sched-cache=on", env={"FAIL_CONFIG": "SCHED_CACHE"})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("scripts/config failed", result.stderr)
         self.assert_untouched()
@@ -1348,8 +1687,7 @@ config HID_LED
         self.assert_untouched()
 
     def test_strict_rejects_dependency_reversal(self):
-        result = self.run_script("--strict", "--sched-cache=on",
-                                 env={"DROP_SYMBOLS": "SCHED_CACHE"})
+        result = self.run_script("--strict", "--sched-cache=on", env={"DROP_SYMBOLS": "SCHED_CACHE"})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("requested=y final=n", result.stderr)
         self.assert_untouched()
@@ -1369,8 +1707,7 @@ config HID_LED
         self.assert_untouched()
 
     def test_protected_explicit_request_conflict(self):
-        result = self.run_script("--strict", "--sched-cache=on",
-                                 "--protected-config-symbols=SCHED_CACHE")
+        result = self.run_script("--strict", "--sched-cache=on", "--protected-config-symbols=SCHED_CACHE")
         self.assertNotEqual(result.returncode, 0)
         self.assert_untouched()
 
@@ -1381,13 +1718,24 @@ config HID_LED
         self.assertIn("CONFIG_CGROUP_PIDS=y", self.config.read_text())
 
     def test_desktop_apps_preserve_modular_drivers_and_explicit_overrides(self):
-        self.add_symbols("DRM", "DRM_AMDGPU", "HSA_AMD", "HSA_AMD_SVM",
-                         "FUSE_FS", "SND_USB_AUDIO", "USB_VIDEO_CLASS", "HIDRAW",
-                         "INOTIFY_USER", "USER_NS", "SECCOMP", "TUN", "WIREGUARD")
+        self.add_symbols(
+            "DRM",
+            "DRM_AMDGPU",
+            "HSA_AMD",
+            "HSA_AMD_SVM",
+            "FUSE_FS",
+            "SND_USB_AUDIO",
+            "USB_VIDEO_CLASS",
+            "HIDRAW",
+            "INOTIFY_USER",
+            "USER_NS",
+            "SECCOMP",
+            "TUN",
+            "WIREGUARD",
+        )
         drivers = dict.fromkeys(("DRM_AMDGPU", "FUSE_FS", "SND_USB_AUDIO", "USB_VIDEO_CLASS"), "m")
         self.set_baseline_symbols(**drivers, WIREGUARD="n", HIDRAW="n")
-        args = ("--strict", "--video-support=amd",
-                "--applications=desktop,multimedia,rocm,nebula,warp")
+        args = ("--strict", "--video-support=amd", "--applications=desktop,multimedia,rocm,nebula,warp")
         self.assert_success(self.run_script(*args))
         for symbol in drivers:
             self.assert_symbol(symbol, "m")
@@ -1398,16 +1746,29 @@ config HID_LED
         self.assert_symbol("HIDRAW", "n")
 
     def test_warp_profile_enables_policy_routing_and_nftables(self):
-        self.add_symbols("TUN", "IP_MULTIPLE_TABLES", "IPV6_MULTIPLE_TABLES",
-                         "NF_TABLES", "NF_TABLES_INET", "NFT_REJECT_INET")
-        self.set_baseline_symbols(TUN="n", IP_MULTIPLE_TABLES="n", IPV6_MULTIPLE_TABLES="n",
-                                  NF_TABLES="n", NF_TABLES_INET="n", NFT_REJECT_INET="n")
+        self.add_symbols(
+            "TUN", "IP_MULTIPLE_TABLES", "IPV6_MULTIPLE_TABLES", "NF_TABLES", "NF_TABLES_INET", "NFT_REJECT_INET"
+        )
+        self.set_baseline_symbols(
+            TUN="n",
+            IP_MULTIPLE_TABLES="n",
+            IPV6_MULTIPLE_TABLES="n",
+            NF_TABLES="n",
+            NF_TABLES_INET="n",
+            NFT_REJECT_INET="n",
+        )
         self.assert_success(self.run_script("--strict", "--applications=nebula"))
         self.assert_symbol("TUN", "y")
         self.assert_symbol("IPV6_MULTIPLE_TABLES", "n")
         self.assert_success(self.run_script("--strict", "--applications=warp"))
-        for symbol in ("TUN", "IP_MULTIPLE_TABLES", "IPV6_MULTIPLE_TABLES",
-                       "NF_TABLES", "NF_TABLES_INET", "NFT_REJECT_INET"):
+        for symbol in (
+            "TUN",
+            "IP_MULTIPLE_TABLES",
+            "IPV6_MULTIPLE_TABLES",
+            "NF_TABLES",
+            "NF_TABLES_INET",
+            "NFT_REJECT_INET",
+        ):
             self.assert_symbol(symbol, "y")
 
     def test_python_profile_enables_remote_debugging_syscalls(self):
@@ -1416,21 +1777,18 @@ config HID_LED
         self.assert_success(self.run_script("--strict", "--applications=python"))
         self.assert_symbol("CROSS_MEMORY_ATTACH", "y")
         self.assert_symbol("DNOTIFY", "y")
-        self.assert_success(self.run_script("--strict", "--applications=python",
-                                            "--disable-symbols=DNOTIFY"))
+        self.assert_success(self.run_script("--strict", "--applications=python", "--disable-symbols=DNOTIFY"))
         self.assert_symbol("DNOTIFY", "n")
 
     def write_tree_version(self, version, patchlevel):
-        (self.tree / "Makefile").write_text(
-            f"VERSION = {version}\nPATCHLEVEL = {patchlevel}\nSUBLEVEL = 0\n")
+        (self.tree / "Makefile").write_text(f"VERSION = {version}\nPATCHLEVEL = {patchlevel}\nSUBLEVEL = 0\n")
 
     def test_hvo_default_is_disabled_before_7_2(self):
         sym = "HUGETLB_PAGE_OPTIMIZE_VMEMMAP_DEFAULT_ON"
         self.add_symbols(sym)
         self.set_baseline_symbols(**{sym: "y"})
         # The fixture Makefile has no version, which counts as affected.
-        for version, expected in ((None, "n"), ((6, 18), "n"), ((7, 1), "n"),
-                                  ((7, 2), "y"), ((8, 0), "y")):
+        for version, expected in ((None, "n"), ((6, 18), "n"), ((7, 1), "n"), ((7, 2), "y"), ((8, 0), "y")):
             with self.subTest(version=version):
                 self.config.write_text(self.baseline)
                 if version:
@@ -1482,8 +1840,9 @@ config HID_LED
     def test_new_application_profiles_respect_protection_and_none(self):
         self.add_symbols("HIDRAW", "TUN")
         self.set_baseline_symbols(HIDRAW="n", TUN="n")
-        self.assert_success(self.run_script("--strict", "--applications=multimedia,nebula",
-                                            "--protected-config-symbols=HIDRAW,TUN"))
+        self.assert_success(
+            self.run_script("--strict", "--applications=multimedia,nebula", "--protected-config-symbols=HIDRAW,TUN")
+        )
         self.assert_symbol("HIDRAW", "n")
         self.assert_symbol("TUN", "n")
         for profiles in ("none,desktop", "rocm,none"):
@@ -1501,10 +1860,23 @@ config HID_LED
         self.assert_symbol("NFT_NAT", "y")
 
     def test_docker_uses_nft_compat_unless_the_legacy_profile_is_added(self):
-        nft = ("NFT_COMPAT", "NETFILTER_XT_MATCH_ADDRTYPE", "NETFILTER_XT_MATCH_CONNTRACK",
-               "NETFILTER_XT_NAT", "NETFILTER_XT_TARGET_MASQUERADE")
-        legacy = ("NETFILTER_XTABLES_LEGACY", "IP_NF_IPTABLES_LEGACY", "IP6_NF_IPTABLES_LEGACY",
-                  "IP_NF_FILTER", "IP_NF_NAT", "IP6_NF_NAT", "IP_NF_RAW", "IP6_NF_RAW")
+        nft = (
+            "NFT_COMPAT",
+            "NETFILTER_XT_MATCH_ADDRTYPE",
+            "NETFILTER_XT_MATCH_CONNTRACK",
+            "NETFILTER_XT_NAT",
+            "NETFILTER_XT_TARGET_MASQUERADE",
+        )
+        legacy = (
+            "NETFILTER_XTABLES_LEGACY",
+            "IP_NF_IPTABLES_LEGACY",
+            "IP6_NF_IPTABLES_LEGACY",
+            "IP_NF_FILTER",
+            "IP_NF_NAT",
+            "IP6_NF_NAT",
+            "IP_NF_RAW",
+            "IP6_NF_RAW",
+        )
         self.add_symbols(*nft, *legacy)
         self.set_baseline_symbols(**dict.fromkeys(nft + legacy, "n"))
         result = self.run_script("--strict", "--prune-legacy", "--applications=docker")
@@ -1528,19 +1900,24 @@ config HID_LED
         for profile in ("iptables-legacy", "docker,iptables-legacy", "firehol"):
             with self.subTest(profile=profile):
                 self.set_baseline_symbols(MODULES="y", **dict.fromkeys(targets + wrappers, "n"))
-                self.assert_success(self.run_script(
-                    "--strict", "--prune-legacy", f"--applications={profile}",
-                    "--disable-symbols=" + ",".join(wrappers)))
+                self.assert_success(
+                    self.run_script(
+                        "--strict",
+                        "--prune-legacy",
+                        f"--applications={profile}",
+                        "--disable-symbols=" + ",".join(wrappers),
+                    )
+                )
                 for symbol in targets:
                     self.assert_symbol(symbol, "m")
                 for symbol in wrappers:
                     self.assert_symbol(symbol, "n")
 
     def test_tunnel_profiles_do_not_pin_the_hidden_udp_tunnel(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             config NET_UDP_TUNNEL
             \ttristate
-        ''')
+        """)
         self.add_symbols("OPENVSWITCH", "VXLAN", "WIREGUARD", kind="tristate")
         self.add_symbols("MODULES")
         self.set_baseline_symbols(MODULES="y", NET_UDP_TUNNEL="m", VXLAN="m")
@@ -1550,7 +1927,7 @@ config HID_LED
         self.assert_symbol("VXLAN", "m")
 
     def test_fixed_prune_lists_keep_symbols_selected_by_enabled_features(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             config OPENVSWITCH
             \ttristate "Open vSwitch"
             \tselect MPLS
@@ -1558,7 +1935,7 @@ config HID_LED
             \tbool "MultiProtocol Label Switching"
             config TIPC
             \ttristate "The TIPC Protocol"
-        ''')
+        """)
         self.set_baseline_symbols(OPENVSWITCH="m", MPLS="y", TIPC="m")
         result = self.run_script("--strict", "--prune-unused-net")
         self.assert_success(result)
@@ -1567,18 +1944,17 @@ config HID_LED
         self.assert_symbol("TIPC", "n")
         # A profile that enables Open vSwitch also overrides the earlier prune.
         self.set_baseline_symbols(OPENVSWITCH="n", MPLS="y")
-        self.assert_success(self.run_script("--strict", "--prune-unused-net",
-                                            "--applications=openvswitch"))
+        self.assert_success(self.run_script("--strict", "--prune-unused-net", "--applications=openvswitch"))
         self.assert_symbol("OPENVSWITCH", "y")
         self.assert_symbol("MPLS", "y")
 
     def test_debug_trace_pruning_keeps_the_iptables_raw_table(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             config IP_NF_RAW
             \ttristate  'raw table support (required for NOTRACK/TRACE)'
             config NETFILTER_XT_TARGET_TRACE
             \ttristate  '"TRACE" target support'
-        ''')
+        """)
         self.set_baseline_symbols(IP_NF_RAW="m", NETFILTER_XT_TARGET_TRACE="m")
         self.assert_success(self.run_script("--strict", "--prune-debug-trace"))
         self.assert_symbol("IP_NF_RAW", "m")
@@ -1586,17 +1962,18 @@ config HID_LED
 
     def test_debug_trace_pruning_removes_dm_block_manager_locking(self):
         # Its prompt ("Block manager locking") does not say debug; the fixed list catches it.
-        self.add_kconfig('''
+        self.add_kconfig("""
             config DM_DEBUG_BLOCK_MANAGER_LOCKING
             \tbool "Block manager locking"
-        ''')
+        """)
         self.set_baseline_symbols(DM_DEBUG_BLOCK_MANAGER_LOCKING="y")
         self.assert_success(self.run_script("--strict", "--prune-debug-trace"))
         self.assert_symbol("DM_DEBUG_BLOCK_MANAGER_LOCKING", "n")
 
     def test_tpm_on_leaves_tpm2_hmac_to_the_baseline(self):
-        self.add_symbols("TCG_TPM", "HW_RANDOM_TPM", "TCG_TIS_CORE", "TCG_TIS", "TCG_CRB",
-                         "TCG_VTPM_PROXY", "TCG_TPM2_HMAC")
+        self.add_symbols(
+            "TCG_TPM", "HW_RANDOM_TPM", "TCG_TIS_CORE", "TCG_TIS", "TCG_CRB", "TCG_VTPM_PROXY", "TCG_TPM2_HMAC"
+        )
         env = self.make_host_root()
         tpm = Path(env["KC_HOST_ROOT"]) / "sys/class/tpm/tpm0"
         tpm.mkdir(parents=True)
@@ -1612,13 +1989,28 @@ config HID_LED
 
     def test_tpm_auto_detects_specific_transport_without_forcing_vtpm_proxy(self):
         self.add_symbols(
-            "TCG_TPM", "HW_RANDOM_TPM", "TCG_TIS_CORE", "TCG_TIS", "TCG_CRB",
-            "TCG_VTPM_PROXY", "SPI", "TCG_TIS_SPI", "I2C", "TCG_TIS_I2C",
+            "TCG_TPM",
+            "HW_RANDOM_TPM",
+            "TCG_TIS_CORE",
+            "TCG_TIS",
+            "TCG_CRB",
+            "TCG_VTPM_PROXY",
+            "SPI",
+            "TCG_TIS_SPI",
+            "I2C",
+            "TCG_TIS_I2C",
         )
         base = dict(
-            TCG_TPM="n", HW_RANDOM_TPM="n", TCG_TIS_CORE="n", TCG_TIS="n",
-            TCG_CRB="n", TCG_VTPM_PROXY="n", SPI="n", TCG_TIS_SPI="n",
-            I2C="n", TCG_TIS_I2C="n",
+            TCG_TPM="n",
+            HW_RANDOM_TPM="n",
+            TCG_TIS_CORE="n",
+            TCG_TIS="n",
+            TCG_CRB="n",
+            TCG_VTPM_PROXY="n",
+            SPI="n",
+            TCG_TIS_SPI="n",
+            I2C="n",
+            TCG_TIS_I2C="n",
         )
         # CRB-only TPM 2.0 (e.g. AMD fTPM / Intel PTT): enables TCG_CRB only.
         env = self.make_host_root()
@@ -1666,14 +2058,14 @@ config HID_LED
 
     def test_server_profile_enables_compressed_firmware(self):
         self.add_symbols("FW_LOADER")
-        self.set_baseline_symbols(FW_LOADER="y", FW_LOADER_COMPRESS="n",
-                                  FW_LOADER_COMPRESS_XZ="n", FW_LOADER_COMPRESS_ZSTD="n")
+        self.set_baseline_symbols(
+            FW_LOADER="y", FW_LOADER_COMPRESS="n", FW_LOADER_COMPRESS_XZ="n", FW_LOADER_COMPRESS_ZSTD="n"
+        )
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         for symbol in ("FW_LOADER_COMPRESS", "FW_LOADER_COMPRESS_XZ", "FW_LOADER_COMPRESS_ZSTD"):
             self.assert_symbol(symbol, "y")
         self.set_baseline_symbols(FW_LOADER_COMPRESS="n")
-        self.assert_success(self.run_script("--strict", "--optimization-profile=server",
-                                            "--firmware-compression=off"))
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server", "--firmware-compression=off"))
         self.assert_symbol("FW_LOADER_COMPRESS", "n")
         # Without a firmware loader there is nothing to decompress.
         self.set_baseline_symbols(FW_LOADER="n", FW_LOADER_COMPRESS="n")
@@ -1683,8 +2075,9 @@ config HID_LED
     def test_server_profile_enables_memory_error_recovery(self):
         recovery = ("MEMORY_FAILURE", "ACPI_APEI_MEMORY_FAILURE", "RAS_CEC")
         self.add_symbols("ARCH_SUPPORTS_MEMORY_FAILURE", "ACPI_APEI", "X86_MCE", "DEBUG_FS", *recovery)
-        base = dict(ARCH_SUPPORTS_MEMORY_FAILURE="y", ACPI_APEI="y", X86_MCE="y", DEBUG_FS="y",
-                    **dict.fromkeys(recovery, "n"))
+        base = dict(
+            ARCH_SUPPORTS_MEMORY_FAILURE="y", ACPI_APEI="y", X86_MCE="y", DEBUG_FS="y", **dict.fromkeys(recovery, "n")
+        )
         self.set_baseline_symbols(**base)
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         for symbol in recovery:
@@ -1708,17 +2101,26 @@ config HID_LED
         # handlers that depend on them, and a second run must change nothing.
         handlers = ("ACPI_APEI_MEMORY_FAILURE", "RAS_CEC")
         parents = ("ACPI_APEI", "ACPI_APEI_GHES", "DEBUG_FS", "DEBUG_FS_ALLOW_ALL")
-        self.add_symbols("X86", "ARCH_SUPPORTS_MEMORY_FAILURE", "MEMORY_FAILURE", "X86_MCE", "RAS",
-                         *parents, *handlers)
+        self.add_symbols("X86", "ARCH_SUPPORTS_MEMORY_FAILURE", "MEMORY_FAILURE", "X86_MCE", "RAS", *parents, *handlers)
 
         def run(*extra):
-            self.set_baseline_symbols(X86="y", ARCH_SUPPORTS_MEMORY_FAILURE="y", X86_MCE="y",
-                                      **dict.fromkeys(("MEMORY_FAILURE", "RAS", *parents, *handlers), "n"))
-            env = self.make_host_root(cpuinfo=self.INTEL_CPUINFO, acpi_tables=("HEST",),
-                                      memory=memory_table(correction=6, total=72))
+            self.set_baseline_symbols(
+                X86="y",
+                ARCH_SUPPORTS_MEMORY_FAILURE="y",
+                X86_MCE="y",
+                **dict.fromkeys(("MEMORY_FAILURE", "RAS", *parents, *handlers), "n"),
+            )
+            env = self.make_host_root(
+                cpuinfo=self.INTEL_CPUINFO, acpi_tables=("HEST",), memory=memory_table(correction=6, total=72)
+            )
             env["KC_RASDAEMON_VERSION"] = "rasdaemon 0.8.4"
-            args = ("--strict", "--optimization-profile=server", "--platform-drivers=auto",
-                    "--applications=rasdaemon", *extra)
+            args = (
+                "--strict",
+                "--optimization-profile=server",
+                "--platform-drivers=auto",
+                "--applications=rasdaemon",
+                *extra,
+            )
             self.assert_success(self.run_script(*args, env=env))
             first = self.config.read_bytes()
             self.assert_success(self.run_script(*args, env=env))
@@ -1739,8 +2141,9 @@ config HID_LED
         self.assert_symbol("NO_PAGE_MAPCOUNT", "y")
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         self.assert_symbol("NO_PAGE_MAPCOUNT", "n")
-        self.assert_success(self.run_script("--strict", "--optimization-profile=server",
-                                            "--enable-symbols=NO_PAGE_MAPCOUNT"))
+        self.assert_success(
+            self.run_script("--strict", "--optimization-profile=server", "--enable-symbols=NO_PAGE_MAPCOUNT")
+        )
         self.assert_symbol("NO_PAGE_MAPCOUNT", "y")
 
     def test_server_profile_disables_rt_group_scheduling(self):
@@ -1748,21 +2151,23 @@ config HID_LED
         self.set_baseline_symbols(RT_GROUP_SCHED="y")
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         self.assert_symbol("RT_GROUP_SCHED", "n")
-        self.assert_success(self.run_script("--strict", "--optimization-profile=server",
-                                            "--enable-symbols=RT_GROUP_SCHED"))
+        self.assert_success(
+            self.run_script("--strict", "--optimization-profile=server", "--enable-symbols=RT_GROUP_SCHED")
+        )
         self.assert_symbol("RT_GROUP_SCHED", "y")
 
     def test_server_profile_enables_net_sched_before_qdiscs(self):
-        self.add_symbols("NET", "NET_SCHED", "NET_SCH_FQ", "NET_SCH_FQ_CODEL",
-                         "TCP_CONG_ADVANCED", "TCP_CONG_BBR")
-        self.set_baseline_symbols(NET="y", NET_SCHED="n", NET_SCH_FQ="n", NET_SCH_FQ_CODEL="n",
-                                  TCP_CONG_ADVANCED="n", TCP_CONG_BBR="n")
+        self.add_symbols("NET", "NET_SCHED", "NET_SCH_FQ", "NET_SCH_FQ_CODEL", "TCP_CONG_ADVANCED", "TCP_CONG_BBR")
+        self.set_baseline_symbols(
+            NET="y", NET_SCHED="n", NET_SCH_FQ="n", NET_SCH_FQ_CODEL="n", TCP_CONG_ADVANCED="n", TCP_CONG_BBR="n"
+        )
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         for sym in ("NET_SCHED", "NET_SCH_FQ", "NET_SCH_FQ_CODEL", "TCP_CONG_ADVANCED", "TCP_CONG_BBR"):
             self.assert_symbol(sym, "y")
         # Without NET, none of the network algorithms or qdiscs are requested.
-        self.set_baseline_symbols(NET="n", NET_SCHED="n", NET_SCH_FQ="n", NET_SCH_FQ_CODEL="n",
-                                  TCP_CONG_ADVANCED="n", TCP_CONG_BBR="n")
+        self.set_baseline_symbols(
+            NET="n", NET_SCHED="n", NET_SCH_FQ="n", NET_SCH_FQ_CODEL="n", TCP_CONG_ADVANCED="n", TCP_CONG_BBR="n"
+        )
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         for sym in ("NET_SCHED", "NET_SCH_FQ", "NET_SCH_FQ_CODEL", "TCP_CONG_ADVANCED", "TCP_CONG_BBR"):
             self.assert_symbol(sym, "n")
@@ -1773,8 +2178,9 @@ config HID_LED
         extra = ("TCP_CONG_BIC", "TCP_CONG_WESTWOOD", "TCP_CONG_HTCP")
         self.add_symbols("MODULES", "NET", "INET", "NET_SCHED", "TCP_CONG_ADVANCED", "TCP_CONG_BBR")
         self.add_symbols(*extra, kind="tristate")
-        self.set_baseline_symbols(MODULES="y", NET="y", INET="y", TCP_CONG_ADVANCED="n",
-                                  TCP_CONG_BBR="n", **dict.fromkeys(extra, "m"))
+        self.set_baseline_symbols(
+            MODULES="y", NET="y", INET="y", TCP_CONG_ADVANCED="n", TCP_CONG_BBR="n", **dict.fromkeys(extra, "m")
+        )
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         self.assert_symbol("TCP_CONG_ADVANCED", "y")
         self.assert_symbol("TCP_CONG_BBR", "y")
@@ -1782,8 +2188,9 @@ config HID_LED
             self.assert_symbol(sym, "n")
         # An explicit request still wins.
         self.set_baseline_symbols(TCP_CONG_ADVANCED="n", **dict.fromkeys(extra, "m"))
-        self.assert_success(self.run_script("--strict", "--optimization-profile=server",
-                                            "--module-symbols=TCP_CONG_HTCP"))
+        self.assert_success(
+            self.run_script("--strict", "--optimization-profile=server", "--module-symbols=TCP_CONG_HTCP")
+        )
         self.assert_symbol("TCP_CONG_HTCP", "m")
         self.assert_symbol("TCP_CONG_BIC", "n")
         # A baseline that already offered them keeps its choice.
@@ -1801,13 +2208,17 @@ config HID_LED
                 self.assert_symbol("SCHED_ALT", "n")
         # Protecting SCHED_ALT keeps it across profiles.
         self.set_baseline_symbols(SCHED_ALT="y")
-        self.assert_success(self.run_script(
-            "--strict", "--optimization-profile=desktop", "--protected-config-symbols=SCHED_ALT",
-        ))
+        self.assert_success(
+            self.run_script(
+                "--strict",
+                "--optimization-profile=desktop",
+                "--protected-config-symbols=SCHED_ALT",
+            )
+        )
         self.assert_symbol("SCHED_ALT", "y")
 
     def test_profiles_enable_bpf_jit_when_dependencies_are_met(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             config BPF
             \tbool
             config HAVE_CBPF_JIT
@@ -1823,41 +2234,37 @@ config HID_LED
             config BPF_JIT_ALWAYS_ON
             \tbool "Permanently enable BPF JIT and remove BPF interpreter"
             \tdepends on BPF_SYSCALL && HAVE_EBPF_JIT && BPF_JIT
-        ''')
-        self.set_baseline_symbols(BPF="y", HAVE_EBPF_JIT="y", BPF_SYSCALL="y",
-                                  BPF_JIT="n", BPF_JIT_ALWAYS_ON="n")
+        """)
+        self.set_baseline_symbols(BPF="y", HAVE_EBPF_JIT="y", BPF_SYSCALL="y", BPF_JIT="n", BPF_JIT_ALWAYS_ON="n")
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         self.assert_symbol("BPF_JIT", "y")
         self.assert_symbol("BPF_JIT_ALWAYS_ON", "y")
         # Without BPF_SYSCALL, classic BPF JIT is still enabled without BPF_JIT_ALWAYS_ON.
-        self.set_baseline_symbols(BPF="y", HAVE_EBPF_JIT="y", BPF_SYSCALL="n",
-                                  BPF_JIT="n", BPF_JIT_ALWAYS_ON="n")
+        self.set_baseline_symbols(BPF="y", HAVE_EBPF_JIT="y", BPF_SYSCALL="n", BPF_JIT="n", BPF_JIT_ALWAYS_ON="n")
         self.assert_success(self.run_script("--strict", "--optimization-profile=desktop"))
         self.assert_symbol("BPF_JIT", "y")
         self.assert_symbol("BPF_JIT_ALWAYS_ON", "n")
         # Explicit --disable-symbols=BPF_JIT suppresses both without strict conflict.
-        self.set_baseline_symbols(BPF="y", HAVE_EBPF_JIT="y", BPF_SYSCALL="y",
-                                  BPF_JIT="y", BPF_JIT_ALWAYS_ON="y")
-        self.assert_success(self.run_script("--strict", "--optimization-profile=server",
-                                            "--disable-symbols=BPF_JIT"))
+        self.set_baseline_symbols(BPF="y", HAVE_EBPF_JIT="y", BPF_SYSCALL="y", BPF_JIT="y", BPF_JIT_ALWAYS_ON="y")
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server", "--disable-symbols=BPF_JIT"))
         self.assert_symbol("BPF_JIT", "n")
         # Explicit --disable-symbols=BPF_JIT_ALWAYS_ON keeps BPF_JIT on.
-        self.set_baseline_symbols(BPF="y", HAVE_EBPF_JIT="y", BPF_SYSCALL="y",
-                                  BPF_JIT="n", BPF_JIT_ALWAYS_ON="n")
-        self.assert_success(self.run_script("--strict", "--optimization-profile=server",
-                                            "--disable-symbols=BPF_JIT_ALWAYS_ON"))
+        self.set_baseline_symbols(BPF="y", HAVE_EBPF_JIT="y", BPF_SYSCALL="y", BPF_JIT="n", BPF_JIT_ALWAYS_ON="n")
+        self.assert_success(
+            self.run_script("--strict", "--optimization-profile=server", "--disable-symbols=BPF_JIT_ALWAYS_ON")
+        )
         self.assert_symbol("BPF_JIT", "y")
         self.assert_symbol("BPF_JIT_ALWAYS_ON", "n")
         # Protected BPF_JIT=n prevents enabling BPF_JIT_ALWAYS_ON.
-        self.set_baseline_symbols(BPF="y", HAVE_EBPF_JIT="y", BPF_SYSCALL="y",
-                                  BPF_JIT="n", BPF_JIT_ALWAYS_ON="n")
-        self.assert_success(self.run_script("--strict", "--optimization-profile=server",
-                                            "--protected-config-symbols=BPF_JIT"))
+        self.set_baseline_symbols(BPF="y", HAVE_EBPF_JIT="y", BPF_SYSCALL="y", BPF_JIT="n", BPF_JIT_ALWAYS_ON="n")
+        self.assert_success(
+            self.run_script("--strict", "--optimization-profile=server", "--protected-config-symbols=BPF_JIT")
+        )
         self.assert_symbol("BPF_JIT", "n")
         self.assert_symbol("BPF_JIT_ALWAYS_ON", "n")
 
     def test_profiles_enable_network_scaling_when_net_and_deps_are_met(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             config NET
             \tbool "Networking support"
             config SYSFS
@@ -1874,30 +2281,26 @@ config HID_LED
             config RFS_ACCEL
             \tbool "Hardware acceleration of RFS"
             \tdepends on RPS
-        ''')
-        self.set_baseline_symbols(NET="y", SMP="y", SYSFS="y",
-                                  PCPU_DEV_REFCNT="n", BQL="n", RPS="n", RFS_ACCEL="n")
+        """)
+        self.set_baseline_symbols(NET="y", SMP="y", SYSFS="y", PCPU_DEV_REFCNT="n", BQL="n", RPS="n", RFS_ACCEL="n")
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         for sym in ("PCPU_DEV_REFCNT", "BQL", "RPS", "RFS_ACCEL"):
             self.assert_symbol(sym, "y")
         # NET=n skips all four.
-        self.set_baseline_symbols(NET="n", SMP="y", SYSFS="y",
-                                  PCPU_DEV_REFCNT="n", BQL="n", RPS="n", RFS_ACCEL="n")
+        self.set_baseline_symbols(NET="n", SMP="y", SYSFS="y", PCPU_DEV_REFCNT="n", BQL="n", RPS="n", RFS_ACCEL="n")
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         for sym in ("PCPU_DEV_REFCNT", "BQL", "RPS", "RFS_ACCEL"):
             self.assert_symbol(sym, "n")
         # Disabling or protecting RPS off skips RFS_ACCEL too.
-        self.set_baseline_symbols(NET="y", SMP="y", SYSFS="y",
-                                  PCPU_DEV_REFCNT="n", BQL="n", RPS="n", RFS_ACCEL="n")
-        self.assert_success(self.run_script("--strict", "--optimization-profile=desktop",
-                                            "--disable-symbols=RPS"))
+        self.set_baseline_symbols(NET="y", SMP="y", SYSFS="y", PCPU_DEV_REFCNT="n", BQL="n", RPS="n", RFS_ACCEL="n")
+        self.assert_success(self.run_script("--strict", "--optimization-profile=desktop", "--disable-symbols=RPS"))
         self.assert_symbol("PCPU_DEV_REFCNT", "y")
         self.assert_symbol("BQL", "y")
         self.assert_symbol("RPS", "n")
         self.assert_symbol("RFS_ACCEL", "n")
 
     def test_x86_x2apic_follows_iommu_and_guest_prerequisites(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             config X86
             \tbool
             config X86_64
@@ -1917,17 +2320,24 @@ config HID_LED
             config X86_X2APIC
             \tbool "x2APIC interrupt controller architecture support"
             \tdepends on X86_LOCAL_APIC && X86_64 && (IRQ_REMAP || HYPERVISOR_GUEST)
-        ''')
+        """)
         # Bare-metal with IOMMU+IRQ_REMAP enables X86_X2APIC under a profile.
-        self.set_baseline_symbols(X86="y", X86_64="y", X86_LOCAL_APIC="y",
-                                  IOMMU_SUPPORT="y", IRQ_REMAP="y",
-                                  HYPERVISOR_GUEST="n", X86_X2APIC="n")
+        self.set_baseline_symbols(
+            X86="y",
+            X86_64="y",
+            X86_LOCAL_APIC="y",
+            IOMMU_SUPPORT="y",
+            IRQ_REMAP="y",
+            HYPERVISOR_GUEST="n",
+            X86_X2APIC="n",
+        )
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         self.assert_symbol("X86_X2APIC", "y")
         # Turning off IOMMU on bare metal must not request X86_X2APIC.
         self.config.write_text(self.baseline)
-        self.assert_success(self.run_script("--strict", "--optimization-profile=server",
-                                            "--host-type=baremetal", "--iommu-support=off"))
+        self.assert_success(
+            self.run_script("--strict", "--optimization-profile=server", "--host-type=baremetal", "--iommu-support=off")
+        )
         self.assert_symbol("X86_X2APIC", "n")
         # A KVM guest enables X86_X2APIC via HYPERVISOR_GUEST even with IOMMU off.
         self.config.write_text(self.baseline)
@@ -1935,7 +2345,7 @@ config HID_LED
         self.assert_symbol("X86_X2APIC", "y")
 
     def test_guest_host_types_enable_parents_drop_hidden_and_follow_modular_deps(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             config HYPERVISOR_GUEST
             \tbool "Linux guest support"
             config PARAVIRT
@@ -1966,12 +2376,23 @@ config HID_LED
             \ttristate "Virtual Box Guest integration support"
             config VBOXSF_FS
             \ttristate "VirtualBox guest shared folder support"
-        ''')
+        """)
         self.set_baseline_symbols(
-            HYPERVISOR_GUEST="n", PARAVIRT="n", PARAVIRT_XXL="n", KVM_GUEST="n",
-            VIRTIO_MENU="n", VIRTIO="n", VIRTIO_PCI="n", SCSI="y", SCSI_LOWLEVEL="n",
-            SCSI_VIRTIO="n", FUSE_FS="m", VIRTIO_FS="n", VIRT_DRIVERS="n",
-            VBOXGUEST="n", VBOXSF_FS="n",
+            HYPERVISOR_GUEST="n",
+            PARAVIRT="n",
+            PARAVIRT_XXL="n",
+            KVM_GUEST="n",
+            VIRTIO_MENU="n",
+            VIRTIO="n",
+            VIRTIO_PCI="n",
+            SCSI="y",
+            SCSI_LOWLEVEL="n",
+            SCSI_VIRTIO="n",
+            FUSE_FS="m",
+            VIRTIO_FS="n",
+            VIRT_DRIVERS="n",
+            VBOXGUEST="n",
+            VBOXSF_FS="n",
         )
         result = self.run_script("--strict", "--host-type=qemu")
         self.assert_success(result)
@@ -1993,7 +2414,7 @@ config HID_LED
         self.assert_symbol("VIRT_DRIVERS", "y")
 
     def test_qemu_guest_enables_haltpoll_cpuidle_when_cpu_idle_and_x86(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             config X86
             \tbool
             config CPU_IDLE
@@ -2010,10 +2431,15 @@ config HID_LED
             config HALTPOLL_CPUIDLE
             \ttristate "Halt poll cpuidle driver"
             \tdepends on X86 && KVM_GUEST
-        ''')
+        """)
         self.set_baseline_symbols(
-            X86="y", CPU_IDLE="y", HYPERVISOR_GUEST="n", PARAVIRT="n",
-            KVM_GUEST="n", HALTPOLL_CPUIDLE="n", CPU_IDLE_GOV_HALTPOLL="n",
+            X86="y",
+            CPU_IDLE="y",
+            HYPERVISOR_GUEST="n",
+            PARAVIRT="n",
+            KVM_GUEST="n",
+            HALTPOLL_CPUIDLE="n",
+            CPU_IDLE_GOV_HALTPOLL="n",
         )
         self.assert_success(self.run_script("--strict", "--host-type=qemu"))
         self.assert_symbol("HALTPOLL_CPUIDLE", "y")
@@ -2028,7 +2454,7 @@ config HID_LED
         self.assert_symbol("CPU_IDLE_GOV_HALTPOLL", "n")
 
     def test_intel_cpu_vendor_filter_enables_intel_idle_when_deps_met(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             config X86
             \tbool
             config CPU_IDLE
@@ -2039,17 +2465,24 @@ config HID_LED
             \tbool "Intel P state control"
             config X86_ACPI_CPUFREQ
             \ttristate "ACPI Processor P-States driver"
-        ''')
-        self.add_kconfig('''
+        """)
+        self.add_kconfig(
+            """
             config INTEL_IDLE
             \tbool "Cpuidle Driver for Intel Processors"
             \tdepends on CPU_IDLE
             \tdepends on X86
             \tdepends on CPU_SUP_INTEL
-        ''', path="drivers/idle/Kconfig")
+        """,
+            path="drivers/idle/Kconfig",
+        )
         self.set_baseline_symbols(
-            X86="y", CPU_IDLE="y", CPU_SUP_INTEL="y",
-            X86_INTEL_PSTATE="n", X86_ACPI_CPUFREQ="n", INTEL_IDLE="n",
+            X86="y",
+            CPU_IDLE="y",
+            CPU_SUP_INTEL="y",
+            X86_INTEL_PSTATE="n",
+            X86_ACPI_CPUFREQ="n",
+            INTEL_IDLE="n",
         )
         self.assert_success(self.run_script("--strict", "--cpu-vendor-filter=intel"))
         self.assert_symbol("X86_INTEL_PSTATE", "y")
@@ -2057,9 +2490,13 @@ config HID_LED
         self.assert_symbol("INTEL_IDLE", "y")
         # Respects explicit opt-out and missing CPU_IDLE.
         self.config.write_text(self.baseline)
-        self.assert_success(self.run_script(
-            "--strict", "--cpu-vendor-filter=intel", "--disable-symbols=INTEL_IDLE",
-        ))
+        self.assert_success(
+            self.run_script(
+                "--strict",
+                "--cpu-vendor-filter=intel",
+                "--disable-symbols=INTEL_IDLE",
+            )
+        )
         self.assert_symbol("INTEL_IDLE", "n")
         self.set_baseline_symbols(CPU_IDLE="n", INTEL_IDLE="n")
         self.assert_success(self.run_script("--strict", "--cpu-vendor-filter=intel"))
@@ -2070,7 +2507,7 @@ config HID_LED
         self.assert_symbol("INTEL_IDLE", "n")
 
     def test_profiles_tune_slub_cpu_partial_base_small_and_raid6_benchmark(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             config EXPERT
             \tbool "Configure standard kernel features (expert users)"
             config BASE_SMALL
@@ -2085,14 +2522,19 @@ config HID_LED
             config RAID6_PQ_BENCHMARK
             \tbool "Automatically choose fastest RAID6 PQ functions"
             \tdepends on RAID6_PQ
-        ''')
+        """)
         # server and desktop enable SLUB_CPU_PARTIAL (6.12-6.18), disable BASE_SMALL,
         # and enable RAID6_PQ_BENCHMARK when RAID6_PQ is enabled (y or m).
         for profile in ("server", "desktop"):
             with self.subTest(profile=profile):
                 self.set_baseline_symbols(
-                    SMP="y", EXPERT="y", BASE_SMALL="y", SLUB_TINY="y",
-                    SLUB_CPU_PARTIAL="n", RAID6_PQ="m", RAID6_PQ_BENCHMARK="n",
+                    SMP="y",
+                    EXPERT="y",
+                    BASE_SMALL="y",
+                    SLUB_TINY="y",
+                    SLUB_CPU_PARTIAL="n",
+                    RAID6_PQ="m",
+                    RAID6_PQ_BENCHMARK="n",
                 )
                 self.assert_success(self.run_script("--strict", f"--optimization-profile={profile}"))
                 self.assert_symbol("SLUB_TINY", "n")
@@ -2101,8 +2543,13 @@ config HID_LED
                 self.assert_symbol("RAID6_PQ_BENCHMARK", "y")
         # realtime disables SLUB_CPU_PARTIAL, still disables BASE_SMALL and keeps RAID6 benchmark.
         self.set_baseline_symbols(
-            SMP="y", EXPERT="y", BASE_SMALL="y", SLUB_TINY="n",
-            SLUB_CPU_PARTIAL="y", RAID6_PQ="y", RAID6_PQ_BENCHMARK="n",
+            SMP="y",
+            EXPERT="y",
+            BASE_SMALL="y",
+            SLUB_TINY="n",
+            SLUB_CPU_PARTIAL="y",
+            RAID6_PQ="y",
+            RAID6_PQ_BENCHMARK="n",
         )
         self.assert_success(self.run_script("--strict", "--optimization-profile=realtime"))
         self.assert_symbol("SLUB_CPU_PARTIAL", "n")
@@ -2110,26 +2557,42 @@ config HID_LED
         self.assert_symbol("RAID6_PQ_BENCHMARK", "y")
         # Protected SLUB_TINY=y, EXPERT=n, RAID6_PQ=n, and explicit overrides are respected.
         self.set_baseline_symbols(
-            SMP="y", EXPERT="n", BASE_SMALL="y", SLUB_TINY="y",
-            SLUB_CPU_PARTIAL="n", RAID6_PQ="n", RAID6_PQ_BENCHMARK="n",
+            SMP="y",
+            EXPERT="n",
+            BASE_SMALL="y",
+            SLUB_TINY="y",
+            SLUB_CPU_PARTIAL="n",
+            RAID6_PQ="n",
+            RAID6_PQ_BENCHMARK="n",
         )
-        self.assert_success(self.run_script(
-            "--strict", "--optimization-profile=server",
-            "--protected-config-symbols=SLUB_TINY",
-        ))
+        self.assert_success(
+            self.run_script(
+                "--strict",
+                "--optimization-profile=server",
+                "--protected-config-symbols=SLUB_TINY",
+            )
+        )
         self.assert_symbol("SLUB_TINY", "y")
         self.assert_symbol("SLUB_CPU_PARTIAL", "n")
         self.assert_symbol("BASE_SMALL", "y")
         self.assert_symbol("RAID6_PQ_BENCHMARK", "n")
         self.set_baseline_symbols(
-            SMP="y", EXPERT="y", BASE_SMALL="y", SLUB_TINY="n",
-            SLUB_CPU_PARTIAL="n", RAID6_PQ="m", RAID6_PQ_BENCHMARK="n",
+            SMP="y",
+            EXPERT="y",
+            BASE_SMALL="y",
+            SLUB_TINY="n",
+            SLUB_CPU_PARTIAL="n",
+            RAID6_PQ="m",
+            RAID6_PQ_BENCHMARK="n",
         )
-        self.assert_success(self.run_script(
-            "--strict", "--optimization-profile=server",
-            "--enable-symbols=BASE_SMALL",
-            "--disable-symbols=SLUB_CPU_PARTIAL,RAID6_PQ_BENCHMARK",
-        ))
+        self.assert_success(
+            self.run_script(
+                "--strict",
+                "--optimization-profile=server",
+                "--enable-symbols=BASE_SMALL",
+                "--disable-symbols=SLUB_CPU_PARTIAL,RAID6_PQ_BENCHMARK",
+            )
+        )
         self.assert_symbol("BASE_SMALL", "y")
         self.assert_symbol("SLUB_CPU_PARTIAL", "n")
         self.assert_symbol("RAID6_PQ_BENCHMARK", "n")
@@ -2140,9 +2603,15 @@ config HID_LED
         self.add_symbols("BLK_DEV_DM", "DM_MULTIPATH", *selectors, kind="tristate")
         for modules, existing in (("y", "n"), ("y", "m"), ("y", "y"), ("n", "n")):
             with self.subTest(modules=modules, existing=existing):
-                self.set_baseline_symbols(MODULES=modules, BLOCK="y", MD="n", DM_UEVENT="n",
-                                          BLK_DEV_DM=existing, DM_MULTIPATH=existing,
-                                          **dict.fromkeys(selectors, "n"))
+                self.set_baseline_symbols(
+                    MODULES=modules,
+                    BLOCK="y",
+                    MD="n",
+                    DM_UEVENT="n",
+                    BLK_DEV_DM=existing,
+                    DM_MULTIPATH=existing,
+                    **dict.fromkeys(selectors, "n"),
+                )
                 self.assert_success(self.run_script("--strict", "--applications=multipath"))
                 for symbol in ("MD", "DM_UEVENT"):
                     self.assert_symbol(symbol, "y")
@@ -2156,9 +2625,14 @@ config HID_LED
                 self.assertEqual(self.config.read_bytes(), before)
 
         self.set_baseline_symbols(MODULES="y", DM_MULTIPATH_ST="y", DM_MULTIPATH_QL="n")
-        self.assert_success(self.run_script("--strict", "--applications=multipath",
-                                            "--protected-config-symbols=DM_MULTIPATH_QL",
-                                            "--disable-symbols=DM_MULTIPATH_IOA"))
+        self.assert_success(
+            self.run_script(
+                "--strict",
+                "--applications=multipath",
+                "--protected-config-symbols=DM_MULTIPATH_QL",
+                "--disable-symbols=DM_MULTIPATH_IOA",
+            )
+        )
         self.assert_symbol("DM_MULTIPATH_ST", "y")
         self.assert_symbol("DM_MULTIPATH_QL", "n")
         self.assert_symbol("DM_MULTIPATH_IOA", "n")
@@ -2174,29 +2648,51 @@ config HID_LED
         self.assertIn("CONFIG_DM_MULTIPATH_IOA not available", result.stdout)
 
     def test_rasdaemon_profile_keeps_trace_events_after_observability_pruning(self):
-        wanted = ("RAS", "EDAC", "ACPI_APEI", "ACPI_APEI_GHES", "ACPI_APEI_PCIEAER", "PCIEPORTBUS", "PCIEAER",
-                  "FTRACE", "ENABLE_DEFAULT_TRACERS", "TRACING", "TRACEPOINTS", "EVENT_TRACING", "X86_MCE",
-                  "MEMORY_FAILURE", "MEMORY_HOTPLUG", "DEBUG_FS", "DEBUG_FS_ALLOW_ALL", "TRACEFS_AUTOMOUNT_DEPRECATED")
+        wanted = (
+            "RAS",
+            "EDAC",
+            "ACPI_APEI",
+            "ACPI_APEI_GHES",
+            "ACPI_APEI_PCIEAER",
+            "PCIEPORTBUS",
+            "PCIEAER",
+            "FTRACE",
+            "ENABLE_DEFAULT_TRACERS",
+            "TRACING",
+            "TRACEPOINTS",
+            "EVENT_TRACING",
+            "X86_MCE",
+            "MEMORY_FAILURE",
+            "MEMORY_HOTPLUG",
+            "DEBUG_FS",
+            "DEBUG_FS_ALLOW_ALL",
+            "TRACEFS_AUTOMOUNT_DEPRECATED",
+        )
         self.add_symbols("X86", "ARCH_SUPPORTS_MEMORY_FAILURE", "FUNCTION_TRACER", *wanted)
-        self.set_baseline_symbols(X86="y", ARCH_SUPPORTS_MEMORY_FAILURE="y", FUNCTION_TRACER="y",
-                                  **dict.fromkeys(wanted, "n"))
-        self.assert_success(self.run_script("--strict", "--prune-observability",
-                                            "--applications=rasdaemon"))
+        self.set_baseline_symbols(
+            X86="y", ARCH_SUPPORTS_MEMORY_FAILURE="y", FUNCTION_TRACER="y", **dict.fromkeys(wanted, "n")
+        )
+        self.assert_success(self.run_script("--strict", "--prune-observability", "--applications=rasdaemon"))
         for symbol in wanted:
             self.assert_symbol(symbol, "y")
         self.assert_symbol("FUNCTION_TRACER", "n")
 
-        self.assert_success(self.run_script("--strict", "--prune-observability",
-                                            "--applications=rasdaemon",
-                                            "--disable-symbols=TRACEFS_AUTOMOUNT_DEPRECATED"))
+        self.assert_success(
+            self.run_script(
+                "--strict",
+                "--prune-observability",
+                "--applications=rasdaemon",
+                "--disable-symbols=TRACEFS_AUTOMOUNT_DEPRECATED",
+            )
+        )
         for symbol in wanted:
             self.assert_symbol(symbol, "n" if symbol == "TRACEFS_AUTOMOUNT_DEPRECATED" else "y")
 
     def test_rasdaemon_page_offlining_respects_architecture_and_overrides(self):
-        self.add_symbols("ARCH_SUPPORTS_MEMORY_FAILURE", "MEMORY_FAILURE", "MEMORY_HOTPLUG",
-                         "MEMORY_HOTREMOVE")
-        self.set_baseline_symbols(ARCH_SUPPORTS_MEMORY_FAILURE="n", MEMORY_FAILURE="n",
-                                  MEMORY_HOTPLUG="n", MEMORY_HOTREMOVE="n")
+        self.add_symbols("ARCH_SUPPORTS_MEMORY_FAILURE", "MEMORY_FAILURE", "MEMORY_HOTPLUG", "MEMORY_HOTREMOVE")
+        self.set_baseline_symbols(
+            ARCH_SUPPORTS_MEMORY_FAILURE="n", MEMORY_FAILURE="n", MEMORY_HOTPLUG="n", MEMORY_HOTREMOVE="n"
+        )
         self.assert_success(self.run_script("--strict", "--applications=rasdaemon"))
         self.assert_symbol("MEMORY_FAILURE", "n")
         self.assert_symbol("MEMORY_HOTPLUG", "n")
@@ -2212,8 +2708,17 @@ config HID_LED
         self.assert_symbol("MEMORY_HOTREMOVE", "n")
 
     def test_rasdaemon_profile_requests_hardware_support_only_with_evidence(self):
-        always = ("RAS", "PCIEPORTBUS", "PCIEAER", "FTRACE", "ENABLE_DEFAULT_TRACERS", "TRACING",
-                  "TRACEPOINTS", "EVENT_TRACING", "X86_MCE")
+        always = (
+            "RAS",
+            "PCIEPORTBUS",
+            "PCIEAER",
+            "FTRACE",
+            "ENABLE_DEFAULT_TRACERS",
+            "TRACING",
+            "TRACEPOINTS",
+            "EVENT_TRACING",
+            "X86_MCE",
+        )
         apei = ("ACPI_APEI", "ACPI_APEI_GHES", "ACPI_APEI_PCIEAER")
         debugfs = ("DEBUG_FS", "DEBUG_FS_ALLOW_ALL")
         memory = ("MEMORY_FAILURE", "MEMORY_HOTPLUG")
@@ -2221,11 +2726,24 @@ config HID_LED
         self.add_symbols("X86", "ARCH_SUPPORTS_MEMORY_FAILURE", "EDAC", "ACPI_EXTLOG", *always, *optional)
         non_ecc = memory_table(correction=3, total=64)
 
-        def run(*extra, cpuinfo=self.AMD_CPUINFO, tables=("MCFG",), memory_dmi=non_ecc, pci=(),
-                version="rasdaemon 1.0.0", table_data=None, unreadable=(), extlog="y"):
+        def run(
+            *extra,
+            cpuinfo=self.AMD_CPUINFO,
+            tables=("MCFG",),
+            memory_dmi=non_ecc,
+            pci=(),
+            version="rasdaemon 1.0.0",
+            table_data=None,
+            unreadable=(),
+            extlog="y",
+        ):
             shutil.rmtree(self.root / "host", ignore_errors=True)
-            self.set_baseline_symbols(X86="y", ARCH_SUPPORTS_MEMORY_FAILURE="y", ACPI_EXTLOG=extlog,
-                                      **dict.fromkeys((*always, *optional), "n"))
+            self.set_baseline_symbols(
+                X86="y",
+                ARCH_SUPPORTS_MEMORY_FAILURE="y",
+                ACPI_EXTLOG=extlog,
+                **dict.fromkeys((*always, *optional), "n"),
+            )
             env = self.make_host_root(cpuinfo=cpuinfo, acpi_tables=tables, memory=memory_dmi, pci=pci)
             for name, data in (table_data or {}).items():
                 (self.root / "host/sys/firmware/acpi/tables" / name).write_bytes(data)
@@ -2233,8 +2751,7 @@ config HID_LED
                 (self.root / "host/sys/firmware/acpi/tables" / name).chmod(0)
             if version is not None:
                 env["KC_RASDAEMON_VERSION"] = version
-            result = self.run_script("--strict", "--platform-drivers=auto", "--applications=rasdaemon",
-                                     *extra, env=env)
+            result = self.run_script("--strict", "--platform-drivers=auto", "--applications=rasdaemon", *extra, env=env)
             self.assert_success(result)
             for symbol in always:
                 self.assert_symbol(symbol, "y")
@@ -2244,10 +2761,13 @@ config HID_LED
         result = run()
         for symbol in optional:
             self.assert_symbol(symbol, "n")
-        for text in ("EDAC: DRAM ECC is off", "ACPI_APEI: no HEST or ERST ACPI table",
-                     "DEBUG_FS, DEBUG_FS_ALLOW_ALL: rasdaemon 1.0.0 reads tracefs",
-                     "TRACEFS_AUTOMOUNT_DEPRECATED: rasdaemon 1.0.0 reads /sys/kernel/tracing",
-                     "MEMORY_FAILURE, MEMORY_HOTPLUG: DRAM ECC is off"):
+        for text in (
+            "EDAC: DRAM ECC is off",
+            "ACPI_APEI: no HEST or ERST ACPI table",
+            "DEBUG_FS, DEBUG_FS_ALLOW_ALL: rasdaemon 1.0.0 reads tracefs",
+            "TRACEFS_AUTOMOUNT_DEPRECATED: rasdaemon 1.0.0 reads /sys/kernel/tracing",
+            "MEMORY_FAILURE, MEMORY_HOTPLUG: DRAM ECC is off",
+        ):
             self.assertIn(f"rasdaemon does not request {text}", result.stdout)
 
         # Older or unknown releases still find tracefs only through debugfs.
@@ -2269,24 +2789,32 @@ config HID_LED
         result = run(cpuinfo=self.INTEL_CPUINFO, tables=("DSDT", "SSDT1", "SSDT2"))
         for symbol in debugfs:
             self.assert_symbol(symbol, "n")
-        self.assertIn("rasdaemon does not request DEBUG_FS, DEBUG_FS_ALLOW_ALL: rasdaemon 1.0.0 reads "
-                      "tracefs and the ACPI tables have no eMCA _DSM for ACPI EXTLOG", result.stdout)
-        run(cpuinfo=self.INTEL_CPUINFO, tables=("DSDT", "SSDT1", "SSDT2"),
-            table_data={"SSDT2": b"SSDT" + emca_dsm})
+        self.assertIn(
+            "rasdaemon does not request DEBUG_FS, DEBUG_FS_ALLOW_ALL: rasdaemon 1.0.0 reads "
+            "tracefs and the ACPI tables have no eMCA _DSM for ACPI EXTLOG",
+            result.stdout,
+        )
+        run(cpuinfo=self.INTEL_CPUINFO, tables=("DSDT", "SSDT1", "SSDT2"), table_data={"SSDT2": b"SSDT" + emca_dsm})
         for symbol in debugfs:
             self.assert_symbol(symbol, "y")
         # eMCA on the host is not enough: the profile never enables acpi_extlog,
         # so debugfs follows the ACPI_EXTLOG the config keeps or the caller requests.
         emca = {"cpuinfo": self.INTEL_CPUINFO, "tables": ("DSDT",), "table_data": {"DSDT": b"DSDT" + emca_dsm}}
-        for extlog, extra, expected in (("n", (), "n"), ("n", ("--enable-symbols=ACPI_EXTLOG",), "y"),
-                                        ("y", ("--disable-symbols=ACPI_EXTLOG",), "n")):
+        for extlog, extra, expected in (
+            ("n", (), "n"),
+            ("n", ("--enable-symbols=ACPI_EXTLOG",), "y"),
+            ("y", ("--disable-symbols=ACPI_EXTLOG",), "n"),
+        ):
             with self.subTest(extlog=extlog, extra=extra):
                 result = run(*extra, extlog=extlog, **emca)
                 for symbol in debugfs:
                     self.assert_symbol(symbol, expected)
                 if expected == "n":
-                    self.assertIn("rasdaemon does not request DEBUG_FS, DEBUG_FS_ALLOW_ALL: rasdaemon 1.0.0 "
-                                  "reads tracefs and ACPI_EXTLOG is off in this config", result.stdout)
+                    self.assertIn(
+                        "rasdaemon does not request DEBUG_FS, DEBUG_FS_ALLOW_ALL: rasdaemon 1.0.0 "
+                        "reads tracefs and ACPI_EXTLOG is off in this config",
+                        result.stdout,
+                    )
         if os.geteuid() != 0:
             # The tables are root-only on a real host; an unreadable one rules nothing out.
             run(cpuinfo=self.INTEL_CPUINFO, tables=("DSDT", "SSDT1"), unreadable=("SSDT1",))
@@ -2302,8 +2830,7 @@ config HID_LED
         self.assert_symbol("ACPI_APEI", "y")
         self.assert_symbol("ACPI_APEI_GHES", "n")
         self.assert_symbol("ACPI_APEI_PCIEAER", "n")
-        self.assertIn("rasdaemon does not request ACPI_APEI_GHES, ACPI_APEI_PCIEAER: no HEST ACPI table",
-                      result.stdout)
+        self.assertIn("rasdaemon does not request ACPI_APEI_GHES, ACPI_APEI_PCIEAER: no HEST ACPI table", result.stdout)
         # Without a readable ACPI table directory nothing is ruled out.
         run(tables=())
         for symbol in apei:
@@ -2324,8 +2851,13 @@ config HID_LED
         self.assert_symbol("TRACEFS_AUTOMOUNT_DEPRECATED", "y")
 
     def test_server_profile_keeps_lockup_and_hung_task_detection(self):
-        detectors = ("DEBUG_KERNEL", "LOCKUP_DETECTOR", "SOFTLOCKUP_DETECTOR", "DETECT_HUNG_TASK",
-                     "DETECT_HUNG_TASK_BLOCKER")
+        detectors = (
+            "DEBUG_KERNEL",
+            "LOCKUP_DETECTOR",
+            "SOFTLOCKUP_DETECTOR",
+            "DETECT_HUNG_TASK",
+            "DETECT_HUNG_TASK_BLOCKER",
+        )
         side_effects = ("DEBUG_MISC", "X86_DEBUG_FPU", "RCU_TRACE")
         self.add_symbols(*detectors, *side_effects)
         self.set_baseline_symbols(**dict.fromkeys(detectors, "n"), **dict.fromkeys(side_effects, "y"))
@@ -2338,8 +2870,11 @@ config HID_LED
         self.assert_success(self.run_script("--strict", "--prune-debug-trace"))
         for symbol in detectors[:4]:  # the fixed list; the blocker dump is found by menu in real trees
             self.assert_symbol(symbol, "n")
-        self.assert_success(self.run_script("--strict", "--optimization-profile=server",
-                                            "--disable-symbols=SOFTLOCKUP_DETECTOR,DETECT_HUNG_TASK"))
+        self.assert_success(
+            self.run_script(
+                "--strict", "--optimization-profile=server", "--disable-symbols=SOFTLOCKUP_DETECTOR,DETECT_HUNG_TASK"
+            )
+        )
         self.assert_symbol("SOFTLOCKUP_DETECTOR", "n")
         self.assert_symbol("DETECT_HUNG_TASK", "n")
         # A baseline that already debugs keeps its own debug choices.
@@ -2349,12 +2884,12 @@ config HID_LED
         self.assert_symbol("DEBUG_MISC", "y")
 
     def test_profiles_leave_promptless_symbols_to_their_selectors(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             config SUNRPC
             \ttristate
             config NFSD
             \ttristate "NFS server support"
-        ''')
+        """)
         self.set_baseline_symbols(SUNRPC="m", NFSD="n")
         # An earlier explicit request for the hidden symbol is dropped as well.
         result = self.run_script("--strict", "--applications=nfs-server")
@@ -2376,21 +2911,29 @@ config HID_LED
         # 7.4 dropped HAVE_PREEMPT_DYNAMIC; ARCH_HAS_PREEMPT_LAZY gates PREEMPT_DYNAMIC.
         self.add_symbols("ARCH_HAS_PREEMPT_LAZY", "PREEMPT_DYNAMIC")
         self.set_baseline_symbols(ARCH_HAS_PREEMPT_LAZY="y")
-        lines = [l for l in self.config.read_text().splitlines() if "PREEMPT_DYNAMIC" not in l]
+        lines = [line for line in self.config.read_text().splitlines() if "PREEMPT_DYNAMIC" not in line]
         self.baseline = "\n".join(lines) + "\n"
         self.config.write_text(self.baseline)
         self.assert_success(self.run_script("--strict", "--optimization-profile=desktop"))
         self.assert_symbol("PREEMPT_DYNAMIC", "y")
 
     def test_legacy_pruning_moves_sysfb_simplefb_to_efidrm_and_vesadrm(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             config SYSFB_SIMPLEFB
             \tbool "Mark VGA/VBE/EFI FB as generic system framebuffer (deprecated)"
-        ''')
+        """)
         self.add_symbols("X86", "EFI", "MODULES", "FB_SIMPLE")
         self.add_symbols("DRM_SIMPLEDRM", "DRM_EFIDRM", "DRM_VESADRM", kind="tristate")
-        base = dict(X86="y", EFI="y", MODULES="y", SYSFB_SIMPLEFB="y", DRM_SIMPLEDRM="y",
-                    DRM_EFIDRM="n", DRM_VESADRM="n", FB_SIMPLE="n")
+        base = dict(
+            X86="y",
+            EFI="y",
+            MODULES="y",
+            SYSFB_SIMPLEFB="y",
+            DRM_SIMPLEDRM="y",
+            DRM_EFIDRM="n",
+            DRM_VESADRM="n",
+            FB_SIMPLE="n",
+        )
         # 7.2 does not deprecate it yet: nothing changes.
         self.write_tree_version(7, 2)
         self.set_baseline_symbols(**base)
@@ -2418,10 +2961,10 @@ config HID_LED
         self.assert_symbol("DRM_EFIDRM", "n")
 
     def test_cephfs_inline_data_is_kept_and_its_absence_reported(self):
-        self.add_kconfig('''
+        self.add_kconfig("""
             config CEPH_FS_INLINE_DATA
             \tbool "Enable CephFS inline data support (deprecated)"
-        ''')
+        """)
         self.add_symbols("CEPH_LIB", "CEPH_FS")
         # A filesystem that still holds inline data needs it: legacy pruning keeps it.
         self.set_baseline_symbols(CEPH_LIB="y", CEPH_FS="y", CEPH_FS_INLINE_DATA="y")
@@ -2436,9 +2979,16 @@ config HID_LED
         self.assert_symbol("CEPH_FS_INLINE_DATA", "n")
 
     def test_firehol_requests_the_xtables_its_rules_use(self):
-        syms = ("NETFILTER_XTABLES_LEGACY", "IP_NF_IPTABLES_LEGACY", "NETFILTER_XT_TARGET_TCPMSS",
-                "NETFILTER_XT_TARGET_NETMAP", "NETFILTER_XT_TARGET_CT", "NETFILTER_XT_MATCH_PHYSDEV",
-                "NF_NAT_FTP", "NFT_NAT")
+        syms = (
+            "NETFILTER_XTABLES_LEGACY",
+            "IP_NF_IPTABLES_LEGACY",
+            "NETFILTER_XT_TARGET_TCPMSS",
+            "NETFILTER_XT_TARGET_NETMAP",
+            "NETFILTER_XT_TARGET_CT",
+            "NETFILTER_XT_MATCH_PHYSDEV",
+            "NF_NAT_FTP",
+            "NFT_NAT",
+        )
         self.add_symbols(*syms)
         self.set_baseline_symbols(**dict.fromkeys(syms, "n"))
         self.assert_success(self.run_script("--strict", "--prune-legacy", "--applications=firehol"))
@@ -2452,14 +3002,16 @@ config HID_LED
         self.assert_success(result)
         self.assertIn("nfsdcld", result.stdout)
         self.assert_symbol("NFSD_LEGACY_CLIENT_TRACKING", "n")
-        self.assert_success(self.run_script("--strict", "--applications=nfs-server",
-                                            "--enable-symbols=NFSD_LEGACY_CLIENT_TRACKING"))
+        self.assert_success(
+            self.run_script("--strict", "--applications=nfs-server", "--enable-symbols=NFSD_LEGACY_CLIENT_TRACKING")
+        )
         self.assert_symbol("NFSD_LEGACY_CLIENT_TRACKING", "y")
 
     def test_unsupported_control_does_not_invent_symbol(self):
         kconfig = self.tree / "Kconfig"
-        kconfig.write_text(kconfig.read_text().replace(
-            'config SCHED_CACHE\n\tbool "SCHED_CACHE"', 'config OTHER\n\tbool "OTHER"'))
+        kconfig.write_text(
+            kconfig.read_text().replace('config SCHED_CACHE\n\tbool "SCHED_CACHE"', 'config OTHER\n\tbool "OTHER"')
+        )
         result = self.run_script("--strict", "--sched-cache=on")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not defined", result.stderr)
@@ -2484,8 +3036,14 @@ config HID_LED
         result = self.run_script("--all-optimizations")
         self.assert_success(result)
         after = self.config.read_text()
-        for sym in ["RD_GZIP", "RD_XZ", "FW_LOADER_COMPRESS", "FW_LOADER_COMPRESS_XZ",
-                    "FW_LOADER_COMPRESS_ZSTD", "KERNEL_ZSTD"]:
+        for sym in [
+            "RD_GZIP",
+            "RD_XZ",
+            "FW_LOADER_COMPRESS",
+            "FW_LOADER_COMPRESS_XZ",
+            "FW_LOADER_COMPRESS_ZSTD",
+            "KERNEL_ZSTD",
+        ]:
             self.assertIn(f"CONFIG_{sym}=y", after)
 
     def test_explicit_initrd_decoder_is_additive(self):
@@ -2540,7 +3098,6 @@ config HID_LED
         self.assertTrue(self.config.is_symlink())
         self.assertIn("CONFIG_SCHED_CACHE=y", target.read_text())
 
-
     def test_kernel_compression_choice_respects_protected_sibling(self):
         result = self.run_script("--strict", "--kernel-compression=zstd", "--protected-config-symbols=KERNEL_GZIP")
         self.assertNotEqual(result.returncode, 0)
@@ -2549,7 +3106,9 @@ config HID_LED
 
     def test_uclamp_autogroup_override_desktop_and_keep(self):
         self.add_symbols("UCLAMP_TASK", "SCHED_AUTOGROUP", "CPU_FREQ", "CPU_FREQ_GOV_SCHEDUTIL")
-        self.assert_success(self.run_script("--strict", "--optimization-profile=desktop", "--uclamp=off", "--autogroup=off"))
+        self.assert_success(
+            self.run_script("--strict", "--optimization-profile=desktop", "--uclamp=off", "--autogroup=off")
+        )
         self.assert_symbol("UCLAMP_TASK", "n")
         self.assert_symbol("SCHED_AUTOGROUP", "n")
         self.assert_success(self.run_script("--strict", "--uclamp=on", "--autogroup=on"))
@@ -2565,12 +3124,15 @@ config HID_LED
         self.add_symbols("X86", "MODULES", "KMSAN", "X86_NATIVE_CPU")
         env = self.make_host_root(cpuinfo="processor : 0\nflags : aes cx16\n")
         self.add_symbols("CRYPTO", "CRYPTO_AES", kind="tristate")
-        self.add_kconfig('''
+        self.add_kconfig(
+            """
             config CRYPTO_AES_NI_INTEL
             \ttristate "AES-NI/VAES"
             \tdepends on X86
-        ''', path="arch/x86/crypto/Kconfig")
-        cases = (
+        """,
+            path="arch/x86/crypto/Kconfig",
+        )
+        cases: tuple[tuple[tuple[str, ...], dict[str, str], str], ...] = (
             ((), {}, "m"),
             ((), {"CRYPTO": "m", "CRYPTO_AES": "m"}, "m"),
             ((), {"MODULES": "n"}, "y"),
@@ -2591,15 +3153,25 @@ config HID_LED
         )
         for args, overrides, expected in cases:
             with self.subTest(args=args, overrides=overrides):
-                self.set_baseline_symbols(**dict(X86="y", MODULES="y", KMSAN="n", CRYPTO="y",
-                                                X86_NATIVE_CPU="n", CRYPTO_AES="y", CRYPTO_AES_NI_INTEL="n") | overrides)
-                self.assert_success(self.run_script("--strict", "--optimization-profile=server",
-                                                    "--native-cpu=auto", *args, env=env))
+                self.set_baseline_symbols(
+                    **dict(
+                        X86="y",
+                        MODULES="y",
+                        KMSAN="n",
+                        CRYPTO="y",
+                        X86_NATIVE_CPU="n",
+                        CRYPTO_AES="y",
+                        CRYPTO_AES_NI_INTEL="n",
+                    )
+                    | overrides
+                )
+                self.assert_success(
+                    self.run_script("--strict", "--optimization-profile=server", "--native-cpu=auto", *args, env=env)
+                )
                 self.assert_symbol("CRYPTO_AES_NI_INTEL", expected)
                 self.assert_symbol("X86_NATIVE_CPU", "y" if "--native-cpu=on" in args else "n")
         self.add_symbols("CRYPTO_LIB_AES_XTS", kind="tristate")
-        self.set_baseline_symbols(X86="y", MODULES="y", CRYPTO="y", CRYPTO_AES="y",
-                                  CRYPTO_AES_NI_INTEL="n")
+        self.set_baseline_symbols(X86="y", MODULES="y", CRYPTO="y", CRYPTO_AES="y", CRYPTO_AES_NI_INTEL="n")
         self.assert_success(self.run_script("--strict", "--native-cpu=auto", env=env))
         self.assert_symbol("CRYPTO_AES_NI_INTEL", "n")
 
@@ -2617,36 +3189,43 @@ config HID_LED
         for cpuinfo, expected in cases:
             with self.subTest(cpuinfo=cpuinfo):
                 env = self.make_host_root(cpuinfo=cpuinfo)
-                self.set_baseline_symbols(X86="y", MODULES="y", CRYPTO="y", CRYPTO_AES="y",
-                                          CRYPTO_AES_NI_INTEL="n")
+                self.set_baseline_symbols(X86="y", MODULES="y", CRYPTO="y", CRYPTO_AES="y", CRYPTO_AES_NI_INTEL="n")
                 result = self.run_script("--strict", "--native-cpu=auto", env=env)
                 self.assert_success(result)
                 self.assert_symbol("CRYPTO_AES_NI_INTEL", expected)
                 if expected == "n":
                     self.assertIn("CPU flag aes is not confirmed", result.stdout)
         self.set_baseline_symbols(CRYPTO_AES_NI_INTEL="n")
-        self.assert_success(self.run_script("--strict", "--native-cpu=auto",
-                                            env=env | {"CROSS_COMPILE": "x86_64-linux-gnu-"}))
+        self.assert_success(
+            self.run_script("--strict", "--native-cpu=auto", env=env | {"CROSS_COMPILE": "x86_64-linux-gnu-"})
+        )
         self.assert_symbol("CRYPTO_AES_NI_INTEL", "n")
         (self.root / "host/proc/cpuinfo").unlink()
         self.assert_success(self.run_script("--strict", "--native-cpu=auto", env=env))
         self.assert_symbol("CRYPTO_AES_NI_INTEL", "n")
 
     def test_native_posted_msi_follows_profiles_and_final_iommu_settings(self):
-        env = self.make_host_root(cpuinfo="processor : 0\nflags : cx16\n", cmdline="\n",
-                                  iommu_caps=(("dmar0", "800000000000000", "8"),))
+        env = self.make_host_root(
+            cpuinfo="processor : 0\nflags : cx16\n", cmdline="\n", iommu_caps=(("dmar0", "800000000000000", "8"),)
+        )
         self.add_symbols("X86", "X86_64", "IOMMU_SUPPORT", "INTEL_IOMMU", "PCI_MSI", "ACPI", "X86_IO_APIC")
-        self.add_kconfig('''
+        self.add_kconfig(
+            """
             config IRQ_REMAP
             \tbool "Interrupt remapping"
             \tdepends on X86_64 && X86_IO_APIC && PCI_MSI && ACPI
-        ''', path="drivers/iommu/Kconfig")
-        self.add_kconfig('''
+        """,
+            path="drivers/iommu/Kconfig",
+        )
+        self.add_kconfig(
+            """
             config X86_POSTED_MSI
             \tbool "MSI delivery by posted interrupts"
             \tdepends on X86_64 && IRQ_REMAP
-        ''', path="arch/x86/Kconfig")
-        cases = (
+        """,
+            path="arch/x86/Kconfig",
+        )
+        cases: tuple[tuple[str, tuple[str, ...], dict[str, str], str], ...] = (
             ("server", (), {}, "y"),
             ("desktop", (), {}, "y"),
             ("none", (), {}, "y"),
@@ -2666,11 +3245,25 @@ config HID_LED
         )
         for profile, args, overrides, expected in cases:
             with self.subTest(profile=profile, args=args, overrides=overrides):
-                self.set_baseline_symbols(**dict(X86="y", X86_64="y", IOMMU_SUPPORT="y",
-                                                PCI_MSI="y", ACPI="y", X86_IO_APIC="y",
-                                                INTEL_IOMMU="y", IRQ_REMAP="y", X86_POSTED_MSI="n") | overrides)
-                self.assert_success(self.run_script("--strict", f"--optimization-profile={profile}",
-                                                    "--native-cpu=auto", *args, env=env))
+                self.set_baseline_symbols(
+                    **dict(
+                        X86="y",
+                        X86_64="y",
+                        IOMMU_SUPPORT="y",
+                        PCI_MSI="y",
+                        ACPI="y",
+                        X86_IO_APIC="y",
+                        INTEL_IOMMU="y",
+                        IRQ_REMAP="y",
+                        X86_POSTED_MSI="n",
+                    )
+                    | overrides
+                )
+                self.assert_success(
+                    self.run_script(
+                        "--strict", f"--optimization-profile={profile}", "--native-cpu=auto", *args, env=env
+                    )
+                )
                 self.assert_symbol("X86_POSTED_MSI", expected)
 
     def test_native_posted_msi_requires_all_iommu_capabilities(self):
@@ -2696,10 +3289,15 @@ config HID_LED
         for units, flags, cmdline, expected in cases:
             with self.subTest(units=units, flags=flags, cmdline=cmdline):
                 shutil.rmtree(self.root / "host", ignore_errors=True)
-                env = self.make_host_root(cpuinfo=f"processor : 0\nflags : {flags}\n",
-                                          cmdline=cmdline + "\n", iommu_caps=units, acpi_tables=("DMAR",))
-                self.set_baseline_symbols(X86="y", X86_64="y", IOMMU_SUPPORT="y", INTEL_IOMMU="y",
-                                          IRQ_REMAP="y", X86_POSTED_MSI="n")
+                env = self.make_host_root(
+                    cpuinfo=f"processor : 0\nflags : {flags}\n",
+                    cmdline=cmdline + "\n",
+                    iommu_caps=units,
+                    acpi_tables=("DMAR",),
+                )
+                self.set_baseline_symbols(
+                    X86="y", X86_64="y", IOMMU_SUPPORT="y", INTEL_IOMMU="y", IRQ_REMAP="y", X86_POSTED_MSI="n"
+                )
                 result = self.run_script("--strict", "--native-cpu=auto", env=env)
                 self.assert_success(result)
                 self.assert_symbol("X86_POSTED_MSI", expected)
@@ -2712,13 +3310,24 @@ config HID_LED
     def test_native_arch_alias_mapping_overrides_and_unavailable_candidates(self):
         self.add_symbols("PCI", "PCI_MSI", "NET", "NETDEVICES", "ETHERNET", "NET_VENDOR_TEST", "MODULES")
         self.add_symbols("TEST_NIC", "TEST_UNRELATED", kind="tristate")
-        self.add_kconfig('config TEST_HIDDEN\n\ttristate\n')
+        self.add_kconfig("config TEST_HIDDEN\n\ttristate\n")
         source = self.tree / "drivers/net/ethernet/test"
         source.mkdir(parents=True)
-        (source / "Makefile").write_text("obj-$(CONFIG_TEST_NIC) += test-nic.o\nobj-$(CONFIG_TEST_HIDDEN) += test-nic.o\n")
+        (source / "Makefile").write_text(
+            "obj-$(CONFIG_TEST_NIC) += test-nic.o\nobj-$(CONFIG_TEST_HIDDEN) += test-nic.o\n"
+        )
         (source / "Kconfig").write_text('config NET_VENDOR_TEST\n\tbool "Test vendor"\n')
-        self.set_baseline_symbols(PCI="n", PCI_MSI="n", NET="n", NETDEVICES="n", ETHERNET="n",
-                                  NET_VENDOR_TEST="n", TEST_NIC="n", TEST_UNRELATED="m", MODULES="y")
+        self.set_baseline_symbols(
+            PCI="n",
+            PCI_MSI="n",
+            NET="n",
+            NETDEVICES="n",
+            ETHERNET="n",
+            NET_VENDOR_TEST="n",
+            TEST_NIC="n",
+            TEST_UNRELATED="m",
+            MODULES="y",
+        )
         env = self.make_host_root()
         host = Path(env["KC_HOST_ROOT"])
         device = host / "sys/bus/pci/devices/nic"
@@ -2764,7 +3373,8 @@ config HID_LED
 
     def test_native_arch_requests_the_scsi_lowlevel_menu_only_for_host_adapters(self):
         self.add_symbols("MODULES", "BLOCK", "PCI")
-        self.add_kconfig('''
+        self.add_kconfig(
+            """
             config SCSI
             \ttristate "SCSI device support"
             config BLK_DEV_SD
@@ -2776,15 +3386,17 @@ config HID_LED
             \ttristate "Test host adapter"
             source "drivers/scsi/testraid/Kconfig"
             endif # SCSI_LOWLEVEL
-        ''', "drivers/scsi/Kconfig")
-        self.add_kconfig('config TEST_RAID\n\ttristate "Test RAID adapter"\n',
-                         "drivers/scsi/testraid/Kconfig")
+        """,
+            "drivers/scsi/Kconfig",
+        )
+        self.add_kconfig('config TEST_RAID\n\ttristate "Test RAID adapter"\n', "drivers/scsi/testraid/Kconfig")
         (self.tree / "drivers/scsi/Makefile").write_text(
-            "obj-$(CONFIG_BLK_DEV_SD) += sd_mod.o\nsd_mod-objs := sd.o\n"
-            "obj-$(CONFIG_TEST_HBA) += test_hba.o\n")
+            "obj-$(CONFIG_BLK_DEV_SD) += sd_mod.o\nsd_mod-objs := sd.o\nobj-$(CONFIG_TEST_HBA) += test_hba.o\n"
+        )
         (self.tree / "drivers/scsi/testraid/Makefile").write_text("obj-$(CONFIG_TEST_RAID) += test_raid.o\n")
-        self.set_baseline_symbols(MODULES="y", BLOCK="y", PCI="y", SCSI="y", BLK_DEV_SD="n",
-                                  SCSI_LOWLEVEL="n", TEST_HBA="n", TEST_RAID="n")
+        self.set_baseline_symbols(
+            MODULES="y", BLOCK="y", PCI="y", SCSI="y", BLK_DEV_SD="n", SCSI_LOWLEVEL="n", TEST_HBA="n", TEST_RAID="n"
+        )
         env = self.make_host_root()
         host = Path(env["KC_HOST_ROOT"])
 
@@ -2801,8 +3413,10 @@ config HID_LED
         self.assert_success(self.run_script("--strict", "--native-arch", env=env))
         self.assert_symbol("BLK_DEV_SD", "y")
         self.assert_symbol("SCSI_LOWLEVEL", "n")
-        for bdf, driver, module, sym in (("0000:01:00.0", "test_hba", "test_hba", "TEST_HBA"),
-                                         ("0000:02:00.0", "test_raid", "test_raid", "TEST_RAID")):
+        for bdf, driver, module, sym in (
+            ("0000:01:00.0", "test_hba", "test_hba", "TEST_HBA"),
+            ("0000:02:00.0", "test_raid", "test_raid", "TEST_RAID"),
+        ):
             with self.subTest(driver=driver):
                 self.config.write_text(self.baseline)
                 adapter = bound(f"sys/bus/pci/devices/{bdf}", f"pci/drivers/{driver}", module)
@@ -2814,7 +3428,7 @@ config HID_LED
 
     def test_native_arch_driver_modes_select_conflicts_and_rollback(self):
         self.add_symbols("MODULES")
-        self.add_kconfig('''
+        self.add_kconfig("""
             config TEST_DRIVER
             \ttristate "Driver"
             \tselect TEST_INTERMEDIATE
@@ -2823,7 +3437,7 @@ config HID_LED
             \tselect TEST_REQUIRED
             config TEST_REQUIRED
             \ttristate "Required"
-        ''')
+        """)
         with (self.tree / "Makefile").open("a") as stream:
             stream.write("obj-$(CONFIG_TEST_DRIVER) += test-driver.o\n")
         self.set_baseline_symbols(MODULES="y", BLK_DEV_INITRD="n", TEST_DRIVER="n", TEST_REQUIRED="n")
@@ -2832,7 +3446,11 @@ config HID_LED
         device = host / "sys/bus/platform/devices/test/driver"
         device.mkdir(parents=True)
         (device / "module").symlink_to("/sys/module/test_driver")
-        for override in ("--disable-symbols=TEST_REQUIRED", "--protected-config-symbols=TEST_REQUIRED", "--module-symbols=TEST_REQUIRED"):
+        for override in (
+            "--disable-symbols=TEST_REQUIRED",
+            "--protected-config-symbols=TEST_REQUIRED",
+            "--module-symbols=TEST_REQUIRED",
+        ):
             self.config.write_text(self.baseline)
             self.assert_success(self.run_script("--strict", "--native-arch", override, env=env))
             self.assert_symbol("TEST_DRIVER", "n")
@@ -2870,20 +3488,41 @@ config HID_LED
         self.assert_symbol("NUMA", "n")
         self.assertIn("CONFIG_NUMA unavailable with current dependencies", result.stdout)
         self.config.write_text(self.baseline)
-        self.assert_success(self.run_script("--strict", "--uefi-support=none", "--native-arch", "--tpm-support=none",
-                                            env=env | {"DMA_ENGINE_SUPPORT": "none", "NUMA_SUPPORT": "none"}))
+        self.assert_success(
+            self.run_script(
+                "--strict",
+                "--uefi-support=none",
+                "--native-arch",
+                "--tpm-support=none",
+                env=env | {"DMA_ENGINE_SUPPORT": "none", "NUMA_SUPPORT": "none"},
+            )
+        )
         for sym in ("EFI", "DMADEVICES", "NUMA", "TCG_TPM"):
             self.assert_symbol(sym, "n")
 
     def test_native_cpu_features_require_cpu_and_driver_evidence(self):
-        self.add_symbols("X86", "X86_64", "X86_LOCAL_APIC", "HYPERVISOR_GUEST", "IOMMU_SUPPORT", "IRQ_REMAP",
-                         "X86_MCE", "X86_MCE_INTEL", "X86_FRED", "CPU_FREQ", "CPU_IDLE", "INTEL_IDLE",
-                         "X86_INTEL_PSTATE", "X86_AMD_PSTATE", "X86_ACPI_CPUFREQ")
-        self.add_kconfig('''
+        self.add_symbols(
+            "X86",
+            "X86_64",
+            "X86_LOCAL_APIC",
+            "HYPERVISOR_GUEST",
+            "IOMMU_SUPPORT",
+            "IRQ_REMAP",
+            "X86_MCE",
+            "X86_MCE_INTEL",
+            "X86_FRED",
+            "CPU_FREQ",
+            "CPU_IDLE",
+            "INTEL_IDLE",
+            "X86_INTEL_PSTATE",
+            "X86_AMD_PSTATE",
+            "X86_ACPI_CPUFREQ",
+        )
+        self.add_kconfig("""
             config X86_X2APIC
             \tbool "x2APIC"
             \tdepends on X86_64 && X86_LOCAL_APIC && (IRQ_REMAP || HYPERVISOR_GUEST)
-        ''')
+        """)
         env = self.make_host_root(cpuinfo="processor : 0\nvendor_id : GenuineIntel\nflags : x2apic fred mce mca\n")
         freq = self.root / "host/sys/devices/system/cpu/cpufreq/policy0"
         freq.mkdir(parents=True)
@@ -2891,17 +3530,50 @@ config HID_LED
         idle = self.root / "host/sys/devices/system/cpu/cpuidle"
         idle.mkdir()
         (idle / "current_driver").write_text("intel_idle\n")
-        self.set_baseline_symbols(X86="y", X86_64="y", X86_LOCAL_APIC="y", IRQ_REMAP="y", IOMMU_SUPPORT="y",
-                                  HYPERVISOR_GUEST="n", X86_X2APIC="n", X86_FRED="n", X86_MCE="n",
-                                  X86_MCE_INTEL="n", CPU_FREQ="n", CPU_IDLE="n", INTEL_IDLE="n", X86_INTEL_PSTATE="n")
+        self.set_baseline_symbols(
+            X86="y",
+            X86_64="y",
+            X86_LOCAL_APIC="y",
+            IRQ_REMAP="y",
+            IOMMU_SUPPORT="y",
+            HYPERVISOR_GUEST="n",
+            X86_X2APIC="n",
+            X86_FRED="n",
+            X86_MCE="n",
+            X86_MCE_INTEL="n",
+            CPU_FREQ="n",
+            CPU_IDLE="n",
+            INTEL_IDLE="n",
+            X86_INTEL_PSTATE="n",
+        )
         original = self.config.read_bytes()
         args = ("--strict", "--native-cpu=auto")
         self.assert_success(self.run_script(*args, env=env))
-        for sym in ("X86_X2APIC", "X86_FRED", "X86_MCE", "X86_MCE_INTEL", "CPU_FREQ", "CPU_IDLE", "INTEL_IDLE", "X86_INTEL_PSTATE"):
+        for sym in (
+            "X86_X2APIC",
+            "X86_FRED",
+            "X86_MCE",
+            "X86_MCE_INTEL",
+            "CPU_FREQ",
+            "CPU_IDLE",
+            "INTEL_IDLE",
+            "X86_INTEL_PSTATE",
+        ):
             self.assert_symbol(sym, "y")
         self.config.write_bytes(original)
-        self.assert_success(self.run_script(*args, "--disable-symbols=X86_X2APIC,X86_FRED,CPU_FREQ,CPU_IDLE,X86_MCE", env=env))
-        for sym in ("X86_X2APIC", "X86_FRED", "CPU_FREQ", "CPU_IDLE", "X86_MCE", "X86_MCE_INTEL", "INTEL_IDLE", "X86_INTEL_PSTATE"):
+        self.assert_success(
+            self.run_script(*args, "--disable-symbols=X86_X2APIC,X86_FRED,CPU_FREQ,CPU_IDLE,X86_MCE", env=env)
+        )
+        for sym in (
+            "X86_X2APIC",
+            "X86_FRED",
+            "CPU_FREQ",
+            "CPU_IDLE",
+            "X86_MCE",
+            "X86_MCE_INTEL",
+            "INTEL_IDLE",
+            "X86_INTEL_PSTATE",
+        ):
             self.assert_symbol(sym, "n")
         self.config.write_bytes(original)
         (self.root / "host/proc/cpuinfo").write_text("processor : 0\nflags : aes\n")
@@ -2913,11 +3585,11 @@ config HID_LED
 
     def test_native_compile_mode_keeps_toolchain_validation(self):
         self.add_symbols("X86", "CC_HAS_MARCH_NATIVE")
-        self.add_kconfig('''
+        self.add_kconfig("""
             config X86_NATIVE_CPU
             \tbool "Build for the local CPU"
             \tdepends on CC_HAS_MARCH_NATIVE
-        ''')
+        """)
         env = self.make_host_root()
         self.set_baseline_symbols(X86="y", CC_HAS_MARCH_NATIVE="n", X86_NATIVE_CPU="n")
         result = self.run_script("--strict", "--native-cpu=on", env=env | {"DROP_SYMBOLS": "X86_NATIVE_CPU"})
@@ -2931,15 +3603,15 @@ config HID_LED
 
     def test_uclamp_groups_follow_profile_dependencies_and_overrides(self):
         self.add_symbols("CPU_FREQ", "CPU_FREQ_GOV_SCHEDUTIL", "CGROUP_SCHED")
-        self.add_kconfig('''
+        self.add_kconfig("""
             config UCLAMP_TASK
             \tbool "Utilization clamping"
             \tdepends on CPU_FREQ_GOV_SCHEDUTIL
             config UCLAMP_TASK_GROUP
             \tbool "Utilization clamping per group of tasks"
             \tdepends on CGROUP_SCHED && UCLAMP_TASK
-        ''')
-        cases = (
+        """)
+        cases: tuple[tuple[tuple[str, ...], dict[str, str], str], ...] = (
             (("--optimization-profile=desktop",), {}, "y"),
             (("--uclamp=on",), {}, "y"),
             (("--uclamp=keep",), {}, "n"),
@@ -2953,14 +3625,20 @@ config HID_LED
         )
         for args, overrides, expected in cases:
             with self.subTest(args=args, overrides=overrides):
-                self.set_baseline_symbols(**dict(CGROUPS="y", CGROUP_SCHED="y", CPU_FREQ="y",
-                                                UCLAMP_TASK="n", UCLAMP_TASK_GROUP="n") | overrides)
+                self.set_baseline_symbols(
+                    **dict(CGROUPS="y", CGROUP_SCHED="y", CPU_FREQ="y", UCLAMP_TASK="n", UCLAMP_TASK_GROUP="n")
+                    | overrides
+                )
                 self.assert_success(self.run_script("--strict", *args))
                 self.assert_symbol("UCLAMP_TASK_GROUP", expected)
 
     def test_desktop_defaults_to_thp_madvise(self):
-        self.add_symbols("TRANSPARENT_HUGEPAGE", "TRANSPARENT_HUGEPAGE_ALWAYS",
-                         "TRANSPARENT_HUGEPAGE_MADVISE", "TRANSPARENT_HUGEPAGE_NEVER")
+        self.add_symbols(
+            "TRANSPARENT_HUGEPAGE",
+            "TRANSPARENT_HUGEPAGE_ALWAYS",
+            "TRANSPARENT_HUGEPAGE_MADVISE",
+            "TRANSPARENT_HUGEPAGE_NEVER",
+        )
         self.assert_success(self.run_script("--strict", "--optimization-profile=desktop"))
         self.assert_symbol("TRANSPARENT_HUGEPAGE_MADVISE", "y")
         self.assert_symbol("TRANSPARENT_HUGEPAGE_ALWAYS", "n")
@@ -3010,7 +3688,8 @@ config HID_LED
         (host / "proc/sys/kernel/osrelease").write_text("6.6.74-gentoo\n")
         (host / "boot/grub/grub.cfg").write_text(
             "menuentry 'Gentoo' {\n\tlinux\t/boot/kernel-6.6.74-gentoo root=/dev/md0 ro\n"
-            "\tinitrd\t/boot/intel-uc.img /boot/amd-uc.img\n}\n")
+            "\tinitrd\t/boot/intel-uc.img /boot/amd-uc.img\n}\n"
+        )
         (host / "boot/intel-uc.img").write_bytes(cpio(b"intel microcode"))
         (host / "boot/amd-uc.img").write_bytes(cpio(b"amd microcode"))
         env = {"KC_HOST_ROOT": str(host)}
@@ -3077,17 +3756,21 @@ config HID_LED
         self.assertIn("compatibility is not established", result.stderr)
 
     def test_new_option_errors_do_not_change_config(self):
-        for args in [("--uclamp=bad",), ("--autogroup=bad",), ("--initramfs-generator=bad",),
-                     ("--initramfs-compression=bad",), ("--initrd-compression=auto",),
-                     ("--initrd-compression=none", "--initrd-support=off")]:
+        for args in [
+            ("--uclamp=bad",),
+            ("--autogroup=bad",),
+            ("--initramfs-generator=bad",),
+            ("--initramfs-compression=bad",),
+            ("--initrd-compression=auto",),
+            ("--initrd-compression=none", "--initrd-support=off"),
+        ]:
             # An empty host root: auto must not find the test machine's bootloader.
             result = self.run_script(*args, env={"KC_HOST_ROOT": str(self.root / "empty-host")})
             self.assertNotEqual(result.returncode, 0)
             self.assert_untouched()
 
     def test_validation_mode_strict_rolls_back_new_control_requests(self):
-        result = self.run_script("--validation-mode=strict", "--sched-cache=on",
-                                 env={"DROP_SYMBOLS": "SCHED_CACHE"})
+        result = self.run_script("--validation-mode=strict", "--sched-cache=on", env={"DROP_SYMBOLS": "SCHED_CACHE"})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("CONFIG_SCHED_CACHE requested=y final=n", result.stderr)
         self.assert_untouched()
@@ -3102,8 +3785,15 @@ config HID_LED
     def test_new_explicit_controls_override_legacy_control_requests(self):
         self.add_symbols("LRU_GEN", "LRU_GEN_ENABLED", "LRU_GEN_STATS")
         self.set_baseline_symbols(LRU_GEN="y", LRU_GEN_ENABLED="y", LRU_GEN_STATS="n")
-        self.assert_success(self.run_script("--validation-mode=strict", "--sched-cache-mode=off",
-                                            "--sched-cache=on", "--mglru-mode=on", "--lru-gen=off"))
+        self.assert_success(
+            self.run_script(
+                "--validation-mode=strict",
+                "--sched-cache-mode=off",
+                "--sched-cache=on",
+                "--mglru-mode=on",
+                "--lru-gen=off",
+            )
+        )
         self.assert_symbol("SCHED_CACHE", "y")
         self.assert_symbol("LRU_GEN", "n")
 
@@ -3130,16 +3820,22 @@ config HID_LED
 
     def test_modern_numa_override_skips_legacy_dependency_requests(self):
         self.add_symbols("NUMA_BALANCING", "NUMA_BALANCING_DEFAULT_ENABLED", "NUMA_MIGRATION")
-        result = self.run_script("--strict", "--numa-balancing-mode=on", "--numa-balancing=off",
-                                 env={"DROP_SYMBOLS": "NUMA_MIGRATION NUMA_BALANCING_DEFAULT_ENABLED"})
+        result = self.run_script(
+            "--strict",
+            "--numa-balancing-mode=on",
+            "--numa-balancing=off",
+            env={"DROP_SYMBOLS": "NUMA_MIGRATION NUMA_BALANCING_DEFAULT_ENABLED"},
+        )
         self.assert_success(result)
         self.assert_symbol("NUMA_BALANCING", "n")
 
     def test_legacy_rt_and_numa_conflicts_are_checked_before_make(self):
-        cases = [("--preempt-mode=rt", "--thp=madvise"),
-                 ("--preempt-mode=rt", "--numa-balancing=on"),
-                 ("--preempt-mode=rt", "--numa-balancing-mode=on"),
-                 ("--numa-support=off", "--numa-balancing-mode=on")]
+        cases = [
+            ("--preempt-mode=rt", "--thp=madvise"),
+            ("--preempt-mode=rt", "--numa-balancing=on"),
+            ("--preempt-mode=rt", "--numa-balancing-mode=on"),
+            ("--numa-support=off", "--numa-balancing-mode=on"),
+        ]
         for args in cases:
             with self.subTest(args=args):
                 result = self.run_script("--check", *args)
@@ -3149,34 +3845,53 @@ config HID_LED
                 self.assert_untouched()
 
     def test_profile_thp_dependents_are_superseded_by_off_or_rt(self):
-        self.add_symbols("PREEMPT", "PREEMPT_RT", "TRANSPARENT_HUGEPAGE",
-                         "TRANSPARENT_HUGEPAGE_MADVISE", "PERSISTENT_HUGE_ZERO_FOLIO")
+        self.add_symbols(
+            "PREEMPT",
+            "PREEMPT_RT",
+            "TRANSPARENT_HUGEPAGE",
+            "TRANSPARENT_HUGEPAGE_MADVISE",
+            "PERSISTENT_HUGE_ZERO_FOLIO",
+        )
         for option in ("--thp=off", "--preemption=rt", "--preempt-mode=rt"):
             with self.subTest(option=option):
                 self.config.write_text(self.baseline)
-                result = self.run_script("--strict", "--optimization-profile=server", option,
-                                         env={"DROP_SYMBOLS": "PERSISTENT_HUGE_ZERO_FOLIO TRANSPARENT_HUGEPAGE_MADVISE"})
+                result = self.run_script(
+                    "--strict",
+                    "--optimization-profile=server",
+                    option,
+                    env={"DROP_SYMBOLS": "PERSISTENT_HUGE_ZERO_FOLIO TRANSPARENT_HUGEPAGE_MADVISE"},
+                )
                 self.assert_success(result)
                 self.assert_symbol("TRANSPARENT_HUGEPAGE", "n")
 
     def test_tick_override_supersedes_profile_rcu_offload_requests(self):
-        self.add_symbols("NO_HZ_FULL", "NO_HZ_IDLE", "HZ_PERIODIC", "RCU_NOCB_CPU",
-                         "RCU_NOCB_CPU_DEFAULT_ALL", "RCU_NOCB_CPU_CB_BOOST")
-        self.set_baseline_symbols(HAVE_CONTEXT_TRACKING_USER="y", HAVE_VIRT_CPU_ACCOUNTING_GEN="y",
-                                  RCU_EXPERT="n")
+        self.add_symbols(
+            "NO_HZ_FULL",
+            "NO_HZ_IDLE",
+            "HZ_PERIODIC",
+            "RCU_NOCB_CPU",
+            "RCU_NOCB_CPU_DEFAULT_ALL",
+            "RCU_NOCB_CPU_CB_BOOST",
+        )
+        self.set_baseline_symbols(HAVE_CONTEXT_TRACKING_USER="y", HAVE_VIRT_CPU_ACCOUNTING_GEN="y", RCU_EXPERT="n")
         dropped = {"DROP_SYMBOLS": "RCU_NOCB_CPU RCU_NOCB_CPU_DEFAULT_ALL RCU_NOCB_CPU_CB_BOOST"}
         for mode in ("idle", "periodic"):
             with self.subTest(mode=mode):
                 self.config.write_text(self.baseline)
-                self.assert_success(self.run_script("--strict", "--optimization-profile=server",
-                                                    f"--tick-mode={mode}", env=dropped))
+                self.assert_success(
+                    self.run_script("--strict", "--optimization-profile=server", f"--tick-mode={mode}", env=dropped)
+                )
         self.config.write_text(self.baseline)
-        result = self.run_script("--strict", "--optimization-profile=server", "--tick-mode=idle",
-                                 "--enable-symbols=RCU_NOCB_CPU", env=dropped)
+        result = self.run_script(
+            "--strict",
+            "--optimization-profile=server",
+            "--tick-mode=idle",
+            "--enable-symbols=RCU_NOCB_CPU",
+            env=dropped,
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("CONFIG_RCU_NOCB_CPU requested=y final=n", result.stderr)
         self.assertEqual(self.config.read_text(), self.baseline)
-
 
     # --- host-root injection and detector regressions ---
 
@@ -3187,8 +3902,7 @@ config HID_LED
         self.add_symbols("EFI", "EFI_STUB", "EFI_PARTITION", "DMADEVICES", "NUMA")
         self.set_baseline_symbols(EFI="n", DMADEVICES="y", NUMA="n")
         env = self.make_host_root(efi=True, nodes=("node0", "node1"))
-        result = self.run_script("--uefi-support=auto", "--dma-engine-support=auto",
-                                 "--numa-support=auto", env=env)
+        result = self.run_script("--uefi-support=auto", "--dma-engine-support=auto", "--numa-support=auto", env=env)
         self.assert_success(result)
         self.assert_symbol("EFI", "y")
         self.assert_symbol("DMADEVICES", "n")
@@ -3196,8 +3910,9 @@ config HID_LED
         # A second synthetic host without those devices prunes them again, whatever the real host has.
         shutil.rmtree(self.root / "host")
         env = self.make_host_root(dma=("dma0chan0",))
-        self.assert_success(self.run_script("--uefi-support=auto", "--dma-engine-support=auto",
-                                            "--numa-support=auto", env=env))
+        self.assert_success(
+            self.run_script("--uefi-support=auto", "--dma-engine-support=auto", "--numa-support=auto", env=env)
+        )
         self.assert_symbol("EFI", "n")
         self.assert_symbol("DMADEVICES", "y")
         self.assert_symbol("NUMA", "n")
@@ -3234,23 +3949,32 @@ config HID_LED
         self.assert_symbol("INTEL_IOMMU", "y")
 
     def test_generic_arch_kconfig_symbols_are_toggles(self):
-        self.add_kconfig('''
+        self.add_kconfig(
+            """
             config ARCH_SUPPORTS_SCHED_MC
             \tbool
 
             config SCHED_MC
             \tbool "Multi-Core Cache (MC) scheduler support"
             \tdepends on ARCH_SUPPORTS_SCHED_MC
-        ''', path="arch/Kconfig")
-        self.add_kconfig('''
+        """,
+            path="arch/Kconfig",
+        )
+        self.add_kconfig(
+            """
             config SCHED_MC_PRIO
             \tbool "CPU core priorities scheduler support"
             \tdepends on SCHED_MC
-        ''', path="arch/x86/Kconfig")
-        self.add_kconfig('''
+        """,
+            path="arch/x86/Kconfig",
+        )
+        self.add_kconfig(
+            """
             config ARM64_ONLY
             \tbool "Only visible on arm64"
-        ''', path="arch/arm64/Kconfig")
+        """,
+            path="arch/arm64/Kconfig",
+        )
         self.set_baseline_symbols(ARCH_SUPPORTS_SCHED_MC="y", SCHED_MC="n", SCHED_MC_PRIO="n")
         result = self.run_script("--strict", "--optimization-profile=server", env={"ARCH": "x86"})
         self.assert_success(result)
@@ -3264,27 +3988,31 @@ config HID_LED
 
     def test_protected_disabled_symbol_may_lose_its_prompt(self):
         self.set_baseline_symbols(KASAN="n")
-        result = self.run_script("--strict", "--sched-cache=on", "--protected-config-symbols=KASAN",
-                                 env={"REMOVE_SYMBOLS": "KASAN"})
+        result = self.run_script(
+            "--strict", "--sched-cache=on", "--protected-config-symbols=KASAN", env={"REMOVE_SYMBOLS": "KASAN"}
+        )
         self.assert_success(result)
         self.assertNotIn("Protected symbol changed", result.stderr)
         self.assertNotIn("CONFIG_KASAN", self.config.read_text())
 
     def test_protected_absent_symbol_may_gain_disabled_entry(self):
         # CGROUP_PIDS is defined in Kconfig but absent from the baseline config.
-        result = self.run_script("--strict", "--sched-cache=on",
-                                 "--protected-config-symbols=CGROUP_PIDS",
-                                 env={"DROP_SYMBOLS": "CGROUP_PIDS"})
+        result = self.run_script(
+            "--strict",
+            "--sched-cache=on",
+            "--protected-config-symbols=CGROUP_PIDS",
+            env={"DROP_SYMBOLS": "CGROUP_PIDS"},
+        )
         self.assert_success(result)
         self.assertNotIn("Protected symbol changed", result.stderr)
 
     def test_unmet_request_lists_failed_dependencies(self):
         self.add_symbols("HAS_IOMEM", "EDAC_SUPPORT", "RAS")
-        self.add_kconfig('''
+        self.add_kconfig("""
             config EDAC
             \ttristate "EDAC (Error Detection And Correction) reporting"
             \tdepends on HAS_IOMEM && EDAC_SUPPORT && RAS
-        ''')
+        """)
         self.set_baseline_symbols(HAS_IOMEM="y", EDAC_SUPPORT="y", RAS="n")
         result = self.run_script("--strict", "--enable-symbols=EDAC", env={"DROP_SYMBOLS": "EDAC"})
         self.assertNotEqual(result.returncode, 0)
@@ -3295,7 +4023,7 @@ config HID_LED
 
     def test_unmet_dependency_hint_handles_alternatives_negation_and_comparisons(self):
         self.add_symbols("A", "B", "C", "FOO", "BAR")
-        self.add_kconfig('''
+        self.add_kconfig("""
             config ALT
             \tbool "alternatives"
             \tdepends on (A || B) && !C
@@ -3303,7 +4031,7 @@ config HID_LED
             config CMP
             \tbool "comparison"
             \tdepends on FOO=y && BAR
-        ''')
+        """)
         self.set_baseline_symbols(A="n", B="n", C="y", FOO="n", BAR="n")
         result = self.run_script("--enable-symbols=ALT,CMP", env={"DROP_SYMBOLS": "ALT CMP"})
         self.assert_success(result)
@@ -3326,16 +4054,25 @@ config HID_LED
         self.assert_success(result)
         self.assertEqual(result.stdout.count("No changes."), 1)
 
-
     # --- platform drivers (PLATFORM_DRIVERS=auto) ---
 
     def test_platform_drivers_ipmi_power_meter_and_hpe_as_modules(self):
-        self.add_symbols("IPMI_HANDLER", "IPMI_DEVICE_INTERFACE", "IPMI_SI", "ACPI_IPMI",
-                         "SENSORS_ACPI_POWER", "HP_ILO", "HP_WATCHDOG", "HWMON", kind="tristate")
+        self.add_symbols(
+            "IPMI_HANDLER",
+            "IPMI_DEVICE_INTERFACE",
+            "IPMI_SI",
+            "ACPI_IPMI",
+            "SENSORS_ACPI_POWER",
+            "HP_ILO",
+            "HP_WATCHDOG",
+            "HWMON",
+            kind="tristate",
+        )
         self.add_symbols("MODULES", "WATCHDOG", "PCI")
         self.set_baseline_symbols(MODULES="y", PCI="y", HWMON="y")
-        env = self.make_host_root(sys_vendor="HPE", acpi=("IPI0001:00", "ACPI000D:00"),
-                                  pci=[("0000:01:00.2", "0x103c", "0x3306", "0x088000")])
+        env = self.make_host_root(
+            sys_vendor="HPE", acpi=("IPI0001:00", "ACPI000D:00"), pci=[("0000:01:00.2", "0x103c", "0x3306", "0x088000")]
+        )
         result = self.run_script("--dry-run", "--strict", "--platform-drivers=auto", env=env)
         self.assert_success(result)
         self.assertIn("IPI0001:00 -> CONFIG_IPMI_SI=m", result.stdout)
@@ -3360,19 +4097,25 @@ config HID_LED
         self.assertNotIn("CONFIG_IPMI_SI=", self.config.read_text())
 
     def test_platform_drivers_intel_edac_pch_and_missing_symbols(self):
-        self.add_symbols("RAS", "EDAC", "X86_MCE", "X86_MCE_INTEL", "X86", "X86_64", "I2C", "HWMON",
-                         "WATCHDOG", "MODULES")
+        self.add_symbols(
+            "RAS", "EDAC", "X86_MCE", "X86_MCE_INTEL", "X86", "X86_64", "I2C", "HWMON", "WATCHDOG", "MODULES"
+        )
         self.add_symbols("I2C_I801", "SENSORS_CORETEMP", "ITCO_WDT", kind="tristate")
         self.set_baseline_symbols(X86="y", X86_64="y", MODULES="y")
-        env = self.make_host_root(cpuinfo=self.INTEL_CPUINFO,
-                                  memory=memory_table(),
-                                  pci=[("0000:00:00.0", "0x8086", "0x1918", "0x060000"),
-                                       ("0000:00:1f.3", "0x8086", "0xa123", "0x0c0500"),
-                                       ("0000:00:1f.0", "0x8086", "0xa145", "0x060100")])
+        env = self.make_host_root(
+            cpuinfo=self.INTEL_CPUINFO,
+            memory=memory_table(),
+            pci=[
+                ("0000:00:00.0", "0x8086", "0x1918", "0x060000"),
+                ("0000:00:1f.3", "0x8086", "0xa123", "0x0c0500"),
+                ("0000:00:1f.0", "0x8086", "0xa145", "0x060100"),
+            ],
+        )
         result = self.run_script("--strict", "--platform-drivers=auto", env=env)
         self.assert_success(result)
-        self.assertIn("PCI 0000:00:00.0 8086:1918 (host bridge) -> CONFIG_EDAC_IE31200 not available in this tree",
-                      result.stdout)
+        self.assertIn(
+            "PCI 0000:00:00.0 8086:1918 (host bridge) -> CONFIG_EDAC_IE31200 not available in this tree", result.stdout
+        )
         self.assert_symbol("RAS", "y")
         self.assert_symbol("EDAC", "y")
         self.assert_symbol("X86_MCE", "y")
@@ -3389,11 +4132,11 @@ config HID_LED
 
     def test_platform_drivers_amd_dell_vendor_filter_default_and_invalid_value(self):
         self.add_symbols("RAS", "EDAC", "X86_MCE", "X86_MCE_AMD", "X86", "HWMON", "MODULES")
-        self.add_symbols("EDAC_AMD64", "EDAC_DECODE_MCE", "SENSORS_K10TEMP", "DCDBAS", "DELL_SMBIOS",
-                         kind="tristate")
+        self.add_symbols("EDAC_AMD64", "EDAC_DECODE_MCE", "SENSORS_K10TEMP", "DCDBAS", "DELL_SMBIOS", kind="tristate")
         self.set_baseline_symbols(X86="y", MODULES="y")
-        env = self.make_host_root(cpuinfo=self.AMD_CPUINFO, sys_vendor="Dell Inc.", acpi=("IPI0001:00",),
-                                  memory=memory_table())
+        env = self.make_host_root(
+            cpuinfo=self.AMD_CPUINFO, sys_vendor="Dell Inc.", acpi=("IPI0001:00",), memory=memory_table()
+        )
         result = self.run_script("--strict", "--platform-drivers=auto", env=env)
         self.assert_success(result)
         self.assertIn("SMBIOS types 16/17 report ECC and DIMM check bits -> CONFIG_EDAC_AMD64=m", result.stdout)
@@ -3475,8 +4218,9 @@ config HID_LED
                 self.assert_success(self.run_script("--strict", "--platform-drivers=auto", override, env=env))
                 self.assert_symbol("EDAC_AMD64", "m")
         env = self.make_host_root(memory=memory_table())
-        self.assert_success(self.run_script("--strict", "--platform-drivers=auto",
-                                            "--disable-symbols=EDAC_AMD64,AMD_ATL", env=env))
+        self.assert_success(
+            self.run_script("--strict", "--platform-drivers=auto", "--disable-symbols=EDAC_AMD64,AMD_ATL", env=env)
+        )
         self.assert_symbol("EDAC_AMD64", "n")
         self.assert_symbol("AMD_ATL", "n")
 
@@ -3511,14 +4255,28 @@ config HID_LED
         self.assert_symbol("EDAC_AMD64", "m")
 
     def test_host_type_auto_detects_baremetal_hypervisors_and_unknown(self):
-        self.add_symbols("X86", "X86_64", "HYPERVISOR_GUEST", "PARAVIRT", "PARAVIRT_SPINLOCKS",
-                         "PARAVIRT_TIME_ACCOUNTING", "KVM_GUEST", "VIRTIO_MENU", "VIRTIO_PCI",
-                         "VMWARE_VMCI", "VMXNET3", "HYPERV", "HYPERV_VMBUS", "VIRT_DRIVERS",
-                         "VBOXGUEST", "VBOXSF_FS")
-        self.set_baseline_symbols(X86="y", X86_64="y", HYPERVISOR_GUEST="y", KVM_GUEST="y",
-                                  VMWARE_VMCI="n", HYPERV="n", VBOXGUEST="n")
-        env = self.make_host_root(cpuinfo="processor : 0\nvendor_id : AuthenticAMD\nflags : sse2\n",
-                                  sys_vendor="ASUS")
+        self.add_symbols(
+            "X86",
+            "X86_64",
+            "HYPERVISOR_GUEST",
+            "PARAVIRT",
+            "PARAVIRT_SPINLOCKS",
+            "PARAVIRT_TIME_ACCOUNTING",
+            "KVM_GUEST",
+            "VIRTIO_MENU",
+            "VIRTIO_PCI",
+            "VMWARE_VMCI",
+            "VMXNET3",
+            "HYPERV",
+            "HYPERV_VMBUS",
+            "VIRT_DRIVERS",
+            "VBOXGUEST",
+            "VBOXSF_FS",
+        )
+        self.set_baseline_symbols(
+            X86="y", X86_64="y", HYPERVISOR_GUEST="y", KVM_GUEST="y", VMWARE_VMCI="n", HYPERV="n", VBOXGUEST="n"
+        )
+        env = self.make_host_root(cpuinfo="processor : 0\nvendor_id : AuthenticAMD\nflags : sse2\n", sys_vendor="ASUS")
         self.assert_success(self.run_script("--strict", "--host-type=auto", env=env))
         self.assert_symbol("HYPERVISOR_GUEST", "n")
         self.assert_symbol("KVM_GUEST", "n")
@@ -3530,8 +4288,9 @@ config HID_LED
         self.assert_symbol("VMWARE_VMCI", "n")
         shutil.rmtree(self.root / "host")
         self.set_baseline_symbols(HYPERVISOR_GUEST="n", KVM_GUEST="y", VMWARE_VMCI="n")
-        env = self.make_host_root(cpuinfo="processor : 0\nflags : hypervisor\n",
-                                  pci=[("0000:00:07.7", "0x15ad", "0x0740", "0x088000")])
+        env = self.make_host_root(
+            cpuinfo="processor : 0\nflags : hypervisor\n", pci=[("0000:00:07.7", "0x15ad", "0x0740", "0x088000")]
+        )
         self.assert_success(self.run_script("--strict", "--host-type=auto", env=env))
         self.assert_symbol("VMWARE_VMCI", "y")
         self.assert_symbol("KVM_GUEST", "n")
@@ -3567,8 +4326,7 @@ config HID_LED
         env = self.make_host_root(cpuinfo="processor : 0\nflags : sse2\n", sys_vendor="Example")
         for cross in ({"CROSS_COMPILE": "aarch64-linux-gnu-"}, {"ARCH": "arm64"}):
             with self.subTest(cross=cross):
-                self.set_baseline_symbols(HYPERVISOR_GUEST="y", KVM_GUEST="y",
-                                          VIRTIO_PCI="y", VIRTIO_BLK="y")
+                self.set_baseline_symbols(HYPERVISOR_GUEST="y", KVM_GUEST="y", VIRTIO_PCI="y", VIRTIO_BLK="y")
                 result = self.run_script("--strict", "--host-type=auto", env=env | cross)
                 self.assert_success(result)
                 for symbol in ("HYPERVISOR_GUEST", "KVM_GUEST", "VIRTIO_PCI", "VIRTIO_BLK"):
@@ -3586,8 +4344,9 @@ config HID_LED
         ):
             with self.subTest(vendor=vendor):
                 shutil.rmtree(self.root / "host", ignore_errors=True)
-                self.set_baseline_symbols(DRM="y", DRM_AMDGPU="m", DRM_I915="m", DRM_NOUVEAU="m",
-                                          DRM_AST="n", DRM_MGAG200="n")
+                self.set_baseline_symbols(
+                    DRM="y", DRM_AMDGPU="m", DRM_I915="m", DRM_NOUVEAU="m", DRM_AST="n", DRM_MGAG200="n"
+                )
                 env = self.make_host_root(pci=[("0000:05:00.0", vendor, "0x2000", "0x030000")])
                 self.assert_success(self.run_script("--strict", "--video-support=auto", env=env))
                 self.assert_symbol(expected, "y")
@@ -3596,8 +4355,9 @@ config HID_LED
                     self.assert_symbol(desktop, "n")
         shutil.rmtree(self.root / "host", ignore_errors=True)
         self.set_baseline_symbols(DRM="y", DRM_AMDGPU="m", DRM_AST="m")
-        env = self.make_host_root(pci=[("0000:03:00.0", "0x1002", "0x7551", "0x030000"),
-                                       ("0000:05:00.0", "0x1a03", "0x2000", "0x030000")])
+        env = self.make_host_root(
+            pci=[("0000:03:00.0", "0x1002", "0x7551", "0x030000"), ("0000:05:00.0", "0x1a03", "0x2000", "0x030000")]
+        )
         result = self.run_script("--strict", "--video-support=auto", env=env)
         self.assert_success(result)
         self.assertIn("Multiple local video stacks detected", result.stdout)
@@ -3607,8 +4367,7 @@ config HID_LED
     def test_ipmi_ssif_checks_all_transports_and_preserves_si(self):
         self.add_symbols("X86", "MODULES", "I2C")
         self.add_symbols("IPMI_HANDLER", "IPMI_SI", "IPMI_SSIF", kind="tristate")
-        self.set_baseline_symbols(X86="y", MODULES="y", I2C="y", IPMI_HANDLER="m",
-                                  IPMI_SI="m", IPMI_SSIF="m")
+        self.set_baseline_symbols(X86="y", MODULES="y", I2C="y", IPMI_HANDLER="m", IPMI_SI="m", IPMI_SSIF="m")
         kcs = bytes((38, 18, 0, 0, 1)) + bytes(15)
         ssif = bytes((38, 18, 1, 0, 4)) + bytes(15)
         env = self.make_host_root(memory=kcs, acpi=("IPI0001:00",))
@@ -3644,14 +4403,33 @@ config HID_LED
         self.assert_symbol("IPMI_SSIF", "m")
 
     def test_platform_drivers_amd_fch_intel_icx_edac_and_ipmi_ssif(self):
-        self.add_symbols("X86", "X86_64", "MODULES", "RAS", "EDAC", "X86_MCE", "X86_MCE_INTEL",
-                         "X86_MCE_AMD", "I2C", "WATCHDOG", "HWMON")
-        self.add_symbols("I2C_PIIX4", "SP5100_TCO", "SENSORS_K10TEMP", "EDAC_I10NM",
-                         "IPMI_HANDLER", "IPMI_DEVICE_INTERFACE", "IPMI_SSIF", "IPMI_SI", "ACPI_IPMI",
-                         kind="tristate")
+        self.add_symbols(
+            "X86",
+            "X86_64",
+            "MODULES",
+            "RAS",
+            "EDAC",
+            "X86_MCE",
+            "X86_MCE_INTEL",
+            "X86_MCE_AMD",
+            "I2C",
+            "WATCHDOG",
+            "HWMON",
+        )
+        self.add_symbols(
+            "I2C_PIIX4",
+            "SP5100_TCO",
+            "SENSORS_K10TEMP",
+            "EDAC_I10NM",
+            "IPMI_HANDLER",
+            "IPMI_DEVICE_INTERFACE",
+            "IPMI_SSIF",
+            "IPMI_SI",
+            "ACPI_IPMI",
+            kind="tristate",
+        )
         self.set_baseline_symbols(X86="y", X86_64="y", MODULES="y")
-        env = self.make_host_root(cpuinfo=self.AMD_CPUINFO,
-                                  pci=[("0000:00:14.0", "0x1022", "0x790b", "0x0c0500")])
+        env = self.make_host_root(cpuinfo=self.AMD_CPUINFO, pci=[("0000:00:14.0", "0x1022", "0x790b", "0x0c0500")])
         self.assert_success(self.run_script("--strict", "--platform-drivers=auto", env=env))
         self.assert_symbol("I2C_PIIX4", "m")
         self.assert_symbol("SP5100_TCO", "m")
@@ -3678,38 +4456,53 @@ config HID_LED
         self.add_symbols("X86", "X86_64", "MODULES", "HWMON", "THERMAL", "NET", "X86_THERMAL_VECTOR")
         self.add_symbols("SENSORS_CORETEMP", "SENSORS_K10TEMP", "X86_PKG_TEMP_THERMAL", kind="tristate")
         intel_pts = "processor\t: 0\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 143\nflags\t\t: dts pts\n"
-        self.set_baseline_symbols(X86="y", X86_64="y", MODULES="y", NET="y",
-                                  X86_THERMAL_VECTOR="y", THERMAL="n", X86_PKG_TEMP_THERMAL="n")
+        self.set_baseline_symbols(
+            X86="y", X86_64="y", MODULES="y", NET="y", X86_THERMAL_VECTOR="y", THERMAL="n", X86_PKG_TEMP_THERMAL="n"
+        )
         env = self.make_host_root(cpuinfo=intel_pts)
         self.assert_success(self.run_script("--strict", "--platform-drivers=auto", env=env))
         self.assert_symbol("THERMAL", "y")
         self.assert_symbol("X86_PKG_TEMP_THERMAL", "m")
         # Without NET, X86_PKG_TEMP_THERMAL dependencies are unmet so it is skipped.
-        self.set_baseline_symbols(X86="y", X86_64="y", MODULES="y", NET="n",
-                                  X86_THERMAL_VECTOR="y", THERMAL="n", X86_PKG_TEMP_THERMAL="n")
+        self.set_baseline_symbols(
+            X86="y", X86_64="y", MODULES="y", NET="n", X86_THERMAL_VECTOR="y", THERMAL="n", X86_PKG_TEMP_THERMAL="n"
+        )
         self.assert_success(self.run_script("--strict", "--platform-drivers=auto", env=env))
         self.assert_symbol("X86_PKG_TEMP_THERMAL", "n")
         # AMD CPUs do not request Intel X86_PKG_TEMP_THERMAL.
         shutil.rmtree(self.root / "host")
         env = self.make_host_root(cpuinfo=self.AMD_CPUINFO)
-        self.set_baseline_symbols(X86="y", X86_64="y", MODULES="y", NET="y",
-                                  X86_THERMAL_VECTOR="y", THERMAL="n", X86_PKG_TEMP_THERMAL="n")
+        self.set_baseline_symbols(
+            X86="y", X86_64="y", MODULES="y", NET="y", X86_THERMAL_VECTOR="y", THERMAL="n", X86_PKG_TEMP_THERMAL="n"
+        )
         self.assert_success(self.run_script("--strict", "--platform-drivers=auto", env=env))
         self.assert_symbol("X86_PKG_TEMP_THERMAL", "n")
 
     def test_native_cpu_deduplicates_scaling_driver_crypto_accel_and_hardening(self):
-        self.add_symbols("X86", "X86_64", "MODULES", "KMSAN", "CPU_FREQ", "CPU_IDLE",
-                         "X86_AMD_PSTATE", "HALTPOLL_CPUIDLE", "CRYPTO", "CRYPTO_GHASH",
-                         "CRYPTO_SHA256", "CRYPTO_CRC32C", "X86_UMIP",
-                         "X86_INTEL_MEMORY_PROTECTION_KEYS", "X86_USER_SHADOW_STACK")
-        self.add_symbols("CRYPTO_GHASH_CLMUL_NI_INTEL", "CRYPTO_SHA256_SSSE3",
-                         "CRYPTO_CRC32C_INTEL", kind="tristate")
-        self.add_kconfig('''
+        self.add_symbols(
+            "X86",
+            "X86_64",
+            "MODULES",
+            "KMSAN",
+            "CPU_FREQ",
+            "CPU_IDLE",
+            "X86_AMD_PSTATE",
+            "HALTPOLL_CPUIDLE",
+            "CRYPTO",
+            "CRYPTO_GHASH",
+            "CRYPTO_SHA256",
+            "CRYPTO_CRC32C",
+            "X86_UMIP",
+            "X86_INTEL_MEMORY_PROTECTION_KEYS",
+            "X86_USER_SHADOW_STACK",
+        )
+        self.add_symbols("CRYPTO_GHASH_CLMUL_NI_INTEL", "CRYPTO_SHA256_SSSE3", "CRYPTO_CRC32C_INTEL", kind="tristate")
+        self.add_kconfig("""
             config X86_INTEL_MEMORY_PROTECTION_KEYS
             \tbool "Memory Protection Keys"
             config X86_USER_SHADOW_STACK
             \tbool "X86 userspace shadow stack"
-        ''')
+        """)
         env = self.make_host_root(
             cpuinfo="processor : 0\nvendor_id : AuthenticAMD\nflags : umip pku user_shstk pclmulqdq ssse3 sse4_2\n"
         )
@@ -3721,17 +4514,37 @@ config HID_LED
         idle = host / "sys/devices/system/cpu/cpuidle"
         idle.mkdir(parents=True)
         (idle / "current_driver").write_text("haltpoll\n")
-        base = dict(X86="y", X86_64="y", MODULES="y", KMSAN="n", CPU_FREQ="n", CPU_IDLE="n",
-                    X86_AMD_PSTATE="n", HALTPOLL_CPUIDLE="n", CRYPTO="y", CRYPTO_GHASH="y",
-                    CRYPTO_SHA256="y", CRYPTO_CRC32C="y", X86_UMIP="n",
-                    X86_INTEL_MEMORY_PROTECTION_KEYS="n", X86_USER_SHADOW_STACK="n",
-                    CRYPTO_GHASH_CLMUL_NI_INTEL="n", CRYPTO_SHA256_SSSE3="n", CRYPTO_CRC32C_INTEL="n")
+        base = dict(
+            X86="y",
+            X86_64="y",
+            MODULES="y",
+            KMSAN="n",
+            CPU_FREQ="n",
+            CPU_IDLE="n",
+            X86_AMD_PSTATE="n",
+            HALTPOLL_CPUIDLE="n",
+            CRYPTO="y",
+            CRYPTO_GHASH="y",
+            CRYPTO_SHA256="y",
+            CRYPTO_CRC32C="y",
+            X86_UMIP="n",
+            X86_INTEL_MEMORY_PROTECTION_KEYS="n",
+            X86_USER_SHADOW_STACK="n",
+            CRYPTO_GHASH_CLMUL_NI_INTEL="n",
+            CRYPTO_SHA256_SSSE3="n",
+            CRYPTO_CRC32C_INTEL="n",
+        )
         self.set_baseline_symbols(**base)
         result = self.run_script("--strict", "--native-cpu=auto", env=env)
         self.assert_success(result)
         self.assertEqual(result.stdout.count("active CPU frequency driver: amd-pstate-epp"), 1)
-        for sym in ("X86_AMD_PSTATE", "HALTPOLL_CPUIDLE", "X86_UMIP",
-                    "X86_INTEL_MEMORY_PROTECTION_KEYS", "X86_USER_SHADOW_STACK"):
+        for sym in (
+            "X86_AMD_PSTATE",
+            "HALTPOLL_CPUIDLE",
+            "X86_UMIP",
+            "X86_INTEL_MEMORY_PROTECTION_KEYS",
+            "X86_USER_SHADOW_STACK",
+        ):
             self.assert_symbol(sym, "y")
         for sym in ("CRYPTO_GHASH_CLMUL_NI_INTEL", "CRYPTO_SHA256_SSSE3", "CRYPTO_CRC32C_INTEL"):
             self.assert_symbol(sym, "m")
@@ -3747,8 +4560,16 @@ config HID_LED
         source = self.tree / "drivers/ras"
         source.mkdir(parents=True)
         (source / "Makefile").write_text("obj-$(CONFIG_TEST_CONT) += \\\n\tamd/test-cont.o\n")
-        self.set_baseline_symbols(MODULES="y", BLK_DEV_INITRD="y", I2C="n", HWMON="n",
-                                  TEST_CONT="n", SENSORS_SPD5118="n", VFAT_FS="n", NLS_CODEPAGE_850="n")
+        self.set_baseline_symbols(
+            MODULES="y",
+            BLK_DEV_INITRD="y",
+            I2C="n",
+            HWMON="n",
+            TEST_CONT="n",
+            SENSORS_SPD5118="n",
+            VFAT_FS="n",
+            NLS_CODEPAGE_850="n",
+        )
         env = self.make_host_root()
         host = Path(env["KC_HOST_ROOT"])
         dev = host / "sys/bus/platform/devices/cont/driver"
@@ -3758,25 +4579,38 @@ config HID_LED
         i2c.mkdir(parents=True)
         (i2c / "name").write_text("spd5118\n")
         (host / "proc/self").mkdir(parents=True)
-        (host / "proc/self/mountinfo").write_text(
-            "26 2 8:2 / /efi rw - vfat /dev/sda2 rw,codepage=850\n"
+        (host / "proc/self/mountinfo").write_text("26 2 8:2 / /efi rw - vfat /dev/sda2 rw,codepage=850\n")
+        self.assert_success(
+            self.run_script("--strict", "--native-arch", "--native-cpu=none", "--platform-drivers=none", env=env)
         )
-        self.assert_success(self.run_script("--strict", "--native-arch", "--native-cpu=none",
-                                            "--platform-drivers=none", env=env))
         self.assert_symbol("TEST_CONT", "m")
         self.assert_symbol("SENSORS_SPD5118", "m")
         self.assert_symbol("VFAT_FS", "y")
         self.assert_symbol("NLS_CODEPAGE_850", "m")
         self.set_baseline_symbols(MODULES="y", BLK_DEV_INITRD="y", SENSORS_SPD5118="n")
-        self.assert_success(self.run_script("--strict", "--native-arch", "--native-cpu=none",
-                                            "--platform-drivers=none",
-                                            "--disable-symbols=SENSORS_SPD5118", env=env))
+        self.assert_success(
+            self.run_script(
+                "--strict",
+                "--native-arch",
+                "--native-cpu=none",
+                "--platform-drivers=none",
+                "--disable-symbols=SENSORS_SPD5118",
+                env=env,
+            )
+        )
         self.assert_symbol("SENSORS_SPD5118", "n")
 
     def test_native_arch_kbuild_subdirectory_delegated_modules(self):
         self.add_symbols("MODULES", "BLK_DEV_INITRD")
-        self.add_symbols("TEST_SUBDIR_MOD", "TEST_COMP_MOD", "TEST_DIRECT_MOD",
-                         "TEST_MULTI_PARENT", "TEST_CHILD_A", "TEST_CHILD_B", kind="tristate")
+        self.add_symbols(
+            "TEST_SUBDIR_MOD",
+            "TEST_COMP_MOD",
+            "TEST_DIRECT_MOD",
+            "TEST_MULTI_PARENT",
+            "TEST_CHILD_A",
+            "TEST_CHILD_B",
+            kind="tristate",
+        )
         # Pure single-module subdir delegation: obj-$(CONFIG_TEST_SUBDIR_MOD) += sub/
         parent = self.tree / "drivers/misc"
         (parent / "sub").mkdir(parents=True)
@@ -3792,21 +4626,23 @@ config HID_LED
         (parent / "sub/Makefile").write_text("obj-y += deleg-mod.o\n")
         # Composite single module in subdir with an optional kunit rule still maps to TEST_COMP_MOD.
         (parent / "comp/Makefile").write_text(
-            "obj-y += comp-mod.o\n"
-            "comp-mod-y := a.o b.o\n"
-            "obj-$(CONFIG_TEST_CHILD_A) += comp-test.o\n"
+            "obj-y += comp-mod.o\ncomp-mod-y := a.o b.o\nobj-$(CONFIG_TEST_CHILD_A) += comp-test.o\n"
         )
         # Multi-driver subsystem directory must NOT collapse its children onto TEST_MULTI_PARENT.
         (parent / "multi/Makefile").write_text(
-            "obj-$(CONFIG_TEST_CHILD_A) += child-a.o\n"
-            "obj-$(CONFIG_TEST_CHILD_B) += child-b.o\n"
+            "obj-$(CONFIG_TEST_CHILD_A) += child-a.o\nobj-$(CONFIG_TEST_CHILD_B) += child-b.o\n"
         )
         # Delegated object whose name collides with a direct mapping must not hijack it.
         (parent / "colliding/Makefile").write_text("obj-y += shared-mod.o\n")
         self.set_baseline_symbols(
-            MODULES="y", BLK_DEV_INITRD="y",
-            TEST_SUBDIR_MOD="n", TEST_COMP_MOD="n", TEST_DIRECT_MOD="n",
-            TEST_MULTI_PARENT="n", TEST_CHILD_A="n", TEST_CHILD_B="n",
+            MODULES="y",
+            BLK_DEV_INITRD="y",
+            TEST_SUBDIR_MOD="n",
+            TEST_COMP_MOD="n",
+            TEST_DIRECT_MOD="n",
+            TEST_MULTI_PARENT="n",
+            TEST_CHILD_A="n",
+            TEST_CHILD_B="n",
         )
         env = self.make_host_root()
         host = Path(env["KC_HOST_ROOT"])
@@ -3814,8 +4650,9 @@ config HID_LED
             drv = host / f"sys/bus/platform/devices/{dev}/driver"
             drv.mkdir(parents=True)
             (drv / "module").symlink_to(f"/sys/module/{mod}")
-        self.assert_success(self.run_script("--strict", "--native-arch", "--native-cpu=none",
-                                            "--platform-drivers=none", env=env))
+        self.assert_success(
+            self.run_script("--strict", "--native-arch", "--native-cpu=none", "--platform-drivers=none", env=env)
+        )
         self.assert_symbol("TEST_SUBDIR_MOD", "m")
         self.assert_symbol("TEST_COMP_MOD", "m")
         self.assert_symbol("TEST_DIRECT_MOD", "m")
@@ -3823,8 +4660,7 @@ config HID_LED
 
     def test_native_arch_resolves_unbound_devices_from_kernel_sources(self):
         self.add_symbols("MODULES", "BLK_DEV_INITRD", "I2C", "HWMON", "ACPI", "ACPI_WMI", "X86_PLATFORM_DEVICES")
-        self.add_symbols("I2C_DESIGNWARE_PLATFORM", "SENSORS_NCT6775", "DELL_WMI_DDV", "WMI_BMOF",
-                         kind="tristate")
+        self.add_symbols("I2C_DESIGNWARE_PLATFORM", "SENSORS_NCT6775", "DELL_WMI_DDV", "WMI_BMOF", kind="tristate")
         i2c_dir = self.tree / "drivers/i2c/busses"
         i2c_dir.mkdir(parents=True)
         (i2c_dir / "Makefile").write_text(
@@ -3838,8 +4674,7 @@ config HID_LED
         hwmon_dir = self.tree / "drivers/hwmon"
         hwmon_dir.mkdir(parents=True)
         (hwmon_dir / "Makefile").write_text(
-            "nct6775-objs := nct6775-platform.o\n"
-            "obj-$(CONFIG_SENSORS_NCT6775) += nct6775.o\n"
+            "nct6775-objs := nct6775-platform.o\nobj-$(CONFIG_SENSORS_NCT6775) += nct6775.o\n"
         )
         (hwmon_dir / "nct6775-platform.c").write_text(
             'static const char *const boards[] = { "EXAMPLE X670 BOARD" }; /* DMI_BOARD_NAME */\n'
@@ -3847,8 +4682,7 @@ config HID_LED
         wmi_dir = self.tree / "drivers/platform/x86"
         wmi_dir.mkdir(parents=True)
         (wmi_dir / "Makefile").write_text(
-            "obj-$(CONFIG_DELL_WMI_DDV) += dell-wmi-ddv.o\n"
-            "obj-$(CONFIG_WMI_BMOF) += wmi-bmof.o\n"
+            "obj-$(CONFIG_DELL_WMI_DDV) += dell-wmi-ddv.o\nobj-$(CONFIG_WMI_BMOF) += wmi-bmof.o\n"
         )
         (wmi_dir / "dell-wmi-ddv.c").write_text(
             'static const struct wmi_device_id id[] = { { "8A42EA14-4F2A-FD45-6422-0087F7A7E608" }, {} };\n'
@@ -3857,9 +4691,17 @@ config HID_LED
             'static const struct wmi_device_id id[] = { { "05901221-D566-11D1-B2F0-00A0C9062910" }, {} };\n'
         )
         self.set_baseline_symbols(
-            MODULES="y", BLK_DEV_INITRD="y", I2C="n", HWMON="n",
-            ACPI="y", ACPI_WMI="n", X86_PLATFORM_DEVICES="n",
-            I2C_DESIGNWARE_PLATFORM="n", SENSORS_NCT6775="n", DELL_WMI_DDV="n", WMI_BMOF="n",
+            MODULES="y",
+            BLK_DEV_INITRD="y",
+            I2C="n",
+            HWMON="n",
+            ACPI="y",
+            ACPI_WMI="n",
+            X86_PLATFORM_DEVICES="n",
+            I2C_DESIGNWARE_PLATFORM="n",
+            SENSORS_NCT6775="n",
+            DELL_WMI_DDV="n",
+            WMI_BMOF="n",
         )
         env = self.make_host_root()
         host = Path(env["KC_HOST_ROOT"])
@@ -3873,8 +4715,9 @@ config HID_LED
             target = host / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text)
-        self.assert_success(self.run_script("--strict", "--native-arch", "--native-cpu=none",
-                                            "--platform-drivers=none", env=env))
+        self.assert_success(
+            self.run_script("--strict", "--native-arch", "--native-cpu=none", "--platform-drivers=none", env=env)
+        )
         self.assert_symbol("I2C", "y")
         self.assert_symbol("HWMON", "y")
         self.assert_symbol("X86_PLATFORM_DEVICES", "y")
@@ -3910,18 +4753,21 @@ class PythonModuleRestorationTests(unittest.TestCase):
         self.probe = runpy.run_path(str(SCRIPT.with_suffix(".py")))["probe_module"]
 
     def test_failed_module_listing_does_not_unload_anything(self):
-        with patch("subprocess.run", side_effect=[
-            subprocess.CompletedProcess([], 1), subprocess.CalledProcessError(1, ["lsmod"])
-        ]) as run:
-            with self.assertRaises(subprocess.CalledProcessError):
-                self.probe("candidate", ["initial"])
-        self.assertEqual([call.args[0] for call in run.call_args_list],
-                         [["modprobe", "candidate"], ["lsmod"]])
+        with (
+            patch(
+                "subprocess.run",
+                side_effect=[subprocess.CompletedProcess([], 1), subprocess.CalledProcessError(1, ["lsmod"])],
+            ) as run,
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            self.probe("candidate", ["initial"])
+        self.assertEqual([call.args[0] for call in run.call_args_list], [["modprobe", "candidate"], ["lsmod"]])
 
     def test_failed_load_restores_dependencies_or_stops(self):
         for restored in (True, False):
             with self.subTest(restored=restored):
-                def command(args, **kwargs):
+
+                def command(args, restored=restored, **kwargs):
                     if args == ["lsmod"]:
                         extra = "" if restored and run.call_count > 2 else "dep 1 0\n"
                         return subprocess.CompletedProcess(args, 0, "Module Size Used by\ninitial 1 0\n" + extra)
@@ -3938,30 +4784,34 @@ class PythonModuleRestorationTests(unittest.TestCase):
 
 class ModuleRestorationTests(unittest.TestCase):
     def test_failed_module_listing_does_not_unload_anything(self):
-        source = SCRIPT.read_text()
-        functions = "\n".join(re.search(r"^" + name + r"\(\) \{\n.*?^\}", source,
-                                        re.M | re.S)[0] for name in
-                              ["read_loaded_modules", "restore_loaded_modules_to_initial_state"])
-        shell = functions + '''
+        functions = "\n".join(
+            shell_function(name) for name in ["read_loaded_modules", "restore_loaded_modules_to_initial_state"]
+        )
+        shell = (
+            functions
+            + """
 capture_loaded_modules() { return 1; }
 modprobe() { echo UNEXPECTED_PROBE; }
 baseline=(initial_module)
 restore_loaded_modules_to_initial_state baseline
-'''
+"""
+        )
         result = subprocess.run(["bash", "-c", shell], text=True, capture_output=True)
         self.assertEqual(result.returncode, 1)
         self.assertNotIn("UNEXPECTED_PROBE", result.stdout)
 
     def test_failed_load_still_restores_dependencies(self):
-        function = re.search(r"^probe_unloaded_module_candidate\(\) \{\n.*?^\}",
-                             SCRIPT.read_text(), re.M | re.S)[0]
+        function = shell_function("probe_unloaded_module_candidate")
         for restore_status, expected in [(0, 0), (1, 2)]:
             with self.subTest(restore_status=restore_status):
-                shell = function + f'''
+                shell = (
+                    function
+                    + f"""
 modprobe() {{ return 1; }}
 restore_loaded_modules_to_initial_state() {{ echo RESTORED; return {restore_status}; }}
 probe_unloaded_module_candidate fake_module baseline
-'''
+"""
+                )
                 result = subprocess.run(["bash", "-c", shell], text=True, capture_output=True)
                 self.assertEqual(result.returncode, expected)
                 self.assertIn("RESTORED", result.stdout)

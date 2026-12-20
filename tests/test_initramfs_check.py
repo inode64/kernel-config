@@ -7,15 +7,16 @@ import importlib.util
 import io
 import json
 import lzma
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-
+from pathlib import Path
 
 HELPER = Path(__file__).resolve().parents[1] / "lib/initramfs_check.py"
 spec = importlib.util.spec_from_file_location("initramfs_check", HELPER)
+if spec is None or spec.loader is None:
+    raise ImportError(f"cannot load {HELPER}")
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 
@@ -36,9 +37,14 @@ def cpio(payload=b"hello"):
 
 def zstd_raw(payload):
     # Standard frame, single segment, two-byte content size, one raw last block.
-    assert 256 <= len(payload) < 65792
-    return (b"\x28\xb5\x2f\xfd\x60" + (len(payload) - 256).to_bytes(2, "little")
-            + ((len(payload) << 3) | 1).to_bytes(3, "little") + payload)
+    if not 256 <= len(payload) < 65792:
+        raise ValueError("payload does not fit the two-byte content size")
+    return (
+        b"\x28\xb5\x2f\xfd\x60"
+        + (len(payload) - 256).to_bytes(2, "little")
+        + ((len(payload) << 3) | 1).to_bytes(3, "little")
+        + payload
+    )
 
 
 MD_UUID_SYSFS = "c3f2a1b0-1234-5678-9abc-def012345678"  # %pU form printed by md/uuid
@@ -52,8 +58,11 @@ class InspectorCase(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.tools = {"ugrd", "xz", "zstd", "gzip", "lz4", "lzop", "bzip2", "lzma"}
         self.caps = dict(version="2.2.0", default="xz", xz=True, zstd=True)
-        self.inspector = check.Inspector(self.root, which=lambda name: "/bin/" + name if name in self.tools else None,
-                                         probe=lambda command: self.caps)
+        self.inspector = check.Inspector(
+            self.root,
+            which=lambda name: "/bin/" + name if name in self.tools else None,
+            probe=lambda command: self.caps,
+        )
         self.image = self.root / "image with spaces.img"
 
     def write(self, name, contents):
@@ -68,8 +77,12 @@ class InspectorCase(unittest.TestCase):
 
     def genkernel(self, contents="", compression="auto"):
         self.tools.add("genkernel")
-        self.write("usr/share/genkernel/defaults/config.sh", 'DEFAULT_COMPRESS_INITRD=yes\nDEFAULT_COMPRESS_INITRD_TYPE=best\n')
-        self.write("usr/share/genkernel/defaults/compression_methods.sh", '''GKICM_GZ_KOPTNAME="GZIP"
+        self.write(
+            "usr/share/genkernel/defaults/config.sh", "DEFAULT_COMPRESS_INITRD=yes\nDEFAULT_COMPRESS_INITRD_TYPE=best\n"
+        )
+        self.write(
+            "usr/share/genkernel/defaults/compression_methods.sh",
+            """GKICM_GZ_KOPTNAME="GZIP"
 GKICM_GZ_CMD="gzip -9"
 GKICM_XZ_KOPTNAME="XZ"
 GKICM_XZ_CMD="xz --check=crc32 -9"
@@ -77,7 +90,8 @@ GKICM_LZO_KOPTNAME="LZO"
 GKICM_LZO_CMD="lzop -9"
 GKICM_LZ4_KOPTNAME="LZ4"
 GKICM_LZ4_CMD="lz4 -l -9"
-''')
+""",
+        )
         path = self.write("etc/genkernel.conf", contents)
         return self.inspector.discover("genkernel", str(path), compression=compression)
 
@@ -120,7 +134,9 @@ GKICM_LZ4_CMD="lz4 -l -9"
             previous = device
         for name in other_md:
             self.write(f"sys/class/block/{name}/md/level", "raid1\n")
-            self.write(f"sys/class/block/{name}/md/uuid", "00000000-0000-0000-0000-00000000" + name[-4:].zfill(4) + "\n")
+            self.write(
+                f"sys/class/block/{name}/md/uuid", "00000000-0000-0000-0000-00000000" + name[-4:].zfill(4) + "\n"
+            )
 
     def kernel_md(self, **values):
         return {"BLK_DEV_MD": "y", "MD_RAID456": "m", **values}
@@ -142,7 +158,7 @@ class CompressionTests(InspectorCase):
         self.assertEqual(self.evaluate(self.ugrd())["status"], "unknown")
 
     def test_ugrd_no_compression_and_cli_override(self):
-        result = self.evaluate(self.ugrd('cpio_compression=false'), RD_XZ="n")
+        result = self.evaluate(self.ugrd("cpio_compression=false"), RD_XZ="n")
         self.assertEqual(result["status"], "compatible")
         self.assertEqual(result["required_formats"], [])
         result = self.evaluate(self.ugrd('cpio_compression="xz"', compression="zstd"), RD_ZSTD="y")
@@ -151,7 +167,7 @@ class CompressionTests(InspectorCase):
         self.assertIn('"xz"', (self.root / "etc/ugrd/config.toml").read_text())
 
     def test_ugrd_invalid_toml_and_custom_hooks_are_unknown(self):
-        for contents in ('cpio_compression=[', '[imports]\nx="y"'):
+        for contents in ("cpio_compression=[", '[imports]\nx="y"'):
             with self.subTest(contents=contents):
                 self.assertEqual(self.evaluate(self.ugrd(contents))["status"], "unknown")
 
@@ -214,14 +230,19 @@ class CompressionTests(InspectorCase):
             self.assertEqual(result["status"], "unknown")
 
     def test_genkernel_standard_share_and_literal_assignments(self):
-        result = self.evaluate(self.genkernel('GK_SHARE="${GK_SHARE:-/usr/share/genkernel}"\nCOMPRESS_INITRD_TYPE="xz" # comment'))
+        result = self.evaluate(
+            self.genkernel('GK_SHARE="${GK_SHARE:-/usr/share/genkernel}"\nCOMPRESS_INITRD_TYPE="xz" # comment')
+        )
         self.assertEqual(result["status"], "compatible")
 
     def test_shell_code_is_not_executed(self):
         marker = self.root / "must-not-exist"
-        for line in (f'COMPRESS_INITRD_TYPE="$(touch {marker})"',
-                     f'source {marker}', 'if true; then COMPRESS_INITRD_TYPE=xz; fi',
-                     'if false; then\nCOMPRESS_INITRD_TYPE=gzip\nfi'):
+        for line in (
+            f'COMPRESS_INITRD_TYPE="$(touch {marker})"',
+            f"source {marker}",
+            "if true; then COMPRESS_INITRD_TYPE=xz; fi",
+            "if false; then\nCOMPRESS_INITRD_TYPE=gzip\nfi",
+        ):
             result = self.evaluate(self.genkernel(line))
             self.assertEqual(result["status"], "unknown")
             self.assertFalse(marker.exists())
@@ -232,10 +253,14 @@ class CompressionTests(InspectorCase):
 
     def test_supported_streams_and_no_compression(self):
         data = cpio()
-        for fmt, packed in (("none", data), ("gzip", gzip.compress(data)),
-                            ("bzip2", bz2.compress(data)), ("lzma", lzma.compress(data, format=lzma.FORMAT_ALONE)),
-                            ("xz", lzma.compress(data, check=lzma.CHECK_CRC32)),
-                            ("xz", lzma.compress(data, check=lzma.CHECK_NONE))):
+        for fmt, packed in (
+            ("none", data),
+            ("gzip", gzip.compress(data)),
+            ("bzip2", bz2.compress(data)),
+            ("lzma", lzma.compress(data, format=lzma.FORMAT_ALONE)),
+            ("xz", lzma.compress(data, check=lzma.CHECK_CRC32)),
+            ("xz", lzma.compress(data, check=lzma.CHECK_NONE)),
+        ):
             with self.subTest(fmt=fmt):
                 result = self.inspect(packed)
                 self.assertEqual([m["format"] for m in result["members"]], [fmt])
@@ -261,8 +286,16 @@ class CompressionTests(InspectorCase):
             self.inspect(zstd_raw(data)[:-1])
 
     def test_unsupported_xz_check_and_corrupt_images(self):
-        for data in (lzma.compress(cpio(), check=lzma.CHECK_CRC64), gzip.compress(cpio())[:-5],
-                     b"070701", b"\x04\x22\x4d\x18", b"\x02\x21\x4c\x18", b"\x89LZO\x00\r\n\x1a\n", b"", b"\0" * 512):
+        for data in (
+            lzma.compress(cpio(), check=lzma.CHECK_CRC64),
+            gzip.compress(cpio())[:-5],
+            b"070701",
+            b"\x04\x22\x4d\x18",
+            b"\x02\x21\x4c\x18",
+            b"\x89LZO\x00\r\n\x1a\n",
+            b"",
+            b"\0" * 512,
+        ):
             with self.subTest(prefix=data[:8]):
                 self.image.write_bytes(data)
                 result = self.evaluate(self.inspector.discover("none", image=str(self.image)))
@@ -281,8 +314,14 @@ class CompressionTests(InspectorCase):
             self.inspect(frame[:-1])
 
     def test_lzo_blocks_and_concatenation(self):
-        header = (b"\x89LZO\0\r\n\x1a\n" + b"\x10\x30\x20\xa0\x09\x40\x01\x09"
-                  + (1).to_bytes(4, "big") + b"\0" * 12 + b"\0" + b"\0" * 4)
+        header = (
+            b"\x89LZO\0\r\n\x1a\n"
+            + b"\x10\x30\x20\xa0\x09\x40\x01\x09"
+            + (1).to_bytes(4, "big")
+            + b"\0" * 12
+            + b"\0"
+            + b"\0" * 4
+        )
         frame = header + (3).to_bytes(4, "big") * 2 + b"\0" * 4 + b"abc" + b"\0" * 4
         result = self.inspect(frame + gzip.compress(cpio()))
         self.assertEqual([m["format"] for m in result["members"]], ["lzo", "gzip"])
@@ -304,7 +343,9 @@ class BootloaderImageTests(InspectorCase):
         self.write("proc/cmdline", f"BOOT_IMAGE={boot_image} root=/dev/md0 ro\n")
         self.write("proc/sys/kernel/osrelease", "6.6.74-gentoo\n")
         self.write("proc/cpuinfo", cpuinfo)
-        self.write("boot/grub/grub.cfg", f"""menuentry 'Gentoo GNU/Linux' {{
+        self.write(
+            "boot/grub/grub.cfg",
+            f"""menuentry 'Gentoo GNU/Linux' {{
 \tlinux\t{prefix}/kernel-7.3.8-gentoo root=/dev/md0 ro
 \tinitrd\t{prefix}/new-only.img
 }}
@@ -314,12 +355,15 @@ submenu 'Advanced' {{
 \t\tinitrd\t{prefix}/intel-uc.img {prefix}/amd-uc.img {prefix}/initramfs-6.6.74-gentoo.img
 \t}}
 }}
-""")
+""",
+        )
         (self.root / "boot").mkdir(exist_ok=True)
         (self.root / "boot/intel-uc.img").write_bytes(
-            cpio_entry("kernel/x86/microcode/GenuineIntel.bin", b"ucode") + cpio_entry("TRAILER!!!"))
+            cpio_entry("kernel/x86/microcode/GenuineIntel.bin", b"ucode") + cpio_entry("TRAILER!!!")
+        )
         (self.root / "boot/amd-uc.img").write_bytes(
-            gzip.compress(cpio_entry("kernel/x86/microcode/AuthenticAMD.bin", b"ucode") + cpio_entry("TRAILER!!!")))
+            gzip.compress(cpio_entry("kernel/x86/microcode/AuthenticAMD.bin", b"ucode") + cpio_entry("TRAILER!!!"))
+        )
         (self.root / "boot/initramfs-6.6.74-gentoo.img").write_bytes(lzma.compress(cpio(), check=lzma.CHECK_CRC32))
 
     def test_images_grub_loads_with_every_kernel_are_inspected(self):
@@ -371,7 +415,11 @@ submenu 'Advanced' {{
 
 
 class RootCoverageTests(InspectorCase):
-    MD_ROOT = [("md127", "md", {"level": "raid5", "metadata": "0.90"}), ("sda2", "disk", {}), ("sdb2", "disk", {})]
+    MD_ROOT: tuple[tuple[str, str, dict[str, str]], ...] = (
+        ("md127", "md", {"level": "raid5", "metadata": "0.90"}),
+        ("sda2", "disk", {}),
+        ("sdb2", "disk", {}),
+    )
 
     def test_md_root_requires_mdraid_module(self):
         self.fake_root_device("/dev/md127", self.MD_ROOT)
@@ -395,8 +443,10 @@ class RootCoverageTests(InspectorCase):
         evidence = self.ugrd('modules = ["ugrd.fs.mdraid"]')
         result = self.evaluate(evidence, BLK_DEV_MD="y")
         self.assertEqual(result["status"], "incompatible")
-        self.assertEqual([i["message"] for i in result["issues"] if "CONFIG_MD_RAID456" in i["message"]],
-                         ["CONFIG_MD_RAID456 must be y or m for the root device (/dev/md127 raid5)"])
+        self.assertEqual(
+            [i["message"] for i in result["issues"] if "CONFIG_MD_RAID456" in i["message"]],
+            ["CONFIG_MD_RAID456 must be y or m for the root device (/dev/md127 raid5)"],
+        )
         self.assertEqual(self.evaluate(evidence, MD_RAID456="y")["status"], "incompatible")  # BLK_DEV_MD missing
         self.assertEqual(self.evaluate(evidence, BLK_DEV_MD="m", MD_RAID456="y")["status"], "compatible")
 
@@ -408,7 +458,10 @@ class RootCoverageTests(InspectorCase):
         self.assertIn("other md arrays present (md1, md2)", result["issues"][0]["message"])
         self.assertEqual(result["root"]["other_md"], ["md1", "md2"])
         self.assertEqual(result["root"]["mdadm_conf"], "not covered")
-        self.write("etc/mdadm.conf", f"DEVICE partitions\nARRAY /dev/md1 UUID=11111111:22222222:33333333:44444444\nARRAY /dev/md127 UUID={MD_UUID_MDADM}\n")
+        self.write(
+            "etc/mdadm.conf",
+            f"DEVICE partitions\nARRAY /dev/md1 UUID=11111111:22222222:33333333:44444444\nARRAY /dev/md127 UUID={MD_UUID_MDADM}\n",
+        )
         result = self.evaluate(self.ugrd('modules = ["ugrd.fs.mdraid"]'), **self.kernel_md())
         self.assertEqual(result["issues"], [])
         self.assertEqual(result["root"]["mdadm_conf"], "covered")
@@ -427,39 +480,55 @@ class RootCoverageTests(InspectorCase):
         self.assertEqual(result["root"]["other_md"], [])
 
     def test_lvm_over_luks_relies_on_dm_autodetection_unless_disabled(self):
-        layers = [("dm-1", "lvm", {"name": "vg-root"}), ("dm-0", "crypt", {"name": "cryptroot"}),
-                  ("sda2", "part", {"parent": "sda"}), ("sda", "disk", {})]
+        layers = [
+            ("dm-1", "lvm", {"name": "vg-root"}),
+            ("dm-0", "crypt", {"name": "cryptroot"}),
+            ("sda2", "part", {"parent": "sda"}),
+            ("sda", "disk", {}),
+        ]
         self.fake_root_device("/dev/mapper/vg-root", layers)
         # ugrd 2.x autodetects every layer under a device-mapper root by default.
         result = self.evaluate(self.ugrd(), BLK_DEV_DM="y", DM_CRYPT="m")
         self.assertEqual(result["status"], "compatible")
         self.assertEqual([i["status"] for i in result["issues"]], ["warning", "warning"])
         self.assertIn("autodetect_luks", result["issues"][1]["message"])
-        self.assertEqual(result["root"]["modules"], {"ugrd.fs.lvm": "autodetected",
-                                                     "ugrd.crypto.cryptsetup": "autodetected"})
+        self.assertEqual(
+            result["root"]["modules"], {"ugrd.fs.lvm": "autodetected", "ugrd.crypto.cryptsetup": "autodetected"}
+        )
         for setting in ("hostonly = false", "autodetect_dm = false"):
             with self.subTest(setting=setting):
                 result = self.evaluate(self.ugrd(setting), BLK_DEV_DM="y", DM_CRYPT="m")
                 self.assertEqual(result["status"], "incompatible")
                 self.assertEqual([i["status"] for i in result["issues"]], ["incompatible", "incompatible"])
-                self.assertEqual(result["root"]["modules"], {"ugrd.fs.lvm": "missing",
-                                                             "ugrd.crypto.cryptsetup": "missing"})
+                self.assertEqual(
+                    result["root"]["modules"], {"ugrd.fs.lvm": "missing", "ugrd.crypto.cryptsetup": "missing"}
+                )
         result = self.evaluate(self.ugrd("autodetect_luks = false"), BLK_DEV_DM="y", DM_CRYPT="m")
         self.assertEqual([i["status"] for i in result["issues"]], ["warning", "incompatible"])
-        self.assertEqual(result["root"]["modules"], {"ugrd.fs.lvm": "autodetected",
-                                                     "ugrd.crypto.cryptsetup": "missing"})
-        self.assertEqual([(l["type"], l["name"]) for l in result["root"]["layers"]], [("lvm", "vg-root"), ("crypt", "cryptroot")])
+        self.assertEqual(
+            result["root"]["modules"], {"ugrd.fs.lvm": "autodetected", "ugrd.crypto.cryptsetup": "missing"}
+        )
+        self.assertEqual(
+            [(layer["type"], layer["name"]) for layer in result["root"]["layers"]],
+            [("lvm", "vg-root"), ("crypt", "cryptroot")],
+        )
         evidence = self.ugrd('modules = ["ugrd.fs.lvm", "ugrd.crypto.cryptsetup"]')
         result = self.evaluate(evidence, BLK_DEV_DM="y", DM_CRYPT="m")
         self.assertEqual(result["status"], "compatible")
         self.assertEqual(result["issues"], [])
         result = self.evaluate(evidence, BLK_DEV_DM="y")
-        self.assertEqual([i["message"] for i in result["issues"]],
-                         ["CONFIG_DM_CRYPT must be y or m for the root device (/dev/mapper/vg-root cryptroot)"])
+        self.assertEqual(
+            [i["message"] for i in result["issues"]],
+            ["CONFIG_DM_CRYPT must be y or m for the root device (/dev/mapper/vg-root cryptroot)"],
+        )
 
     def test_lvm_on_md_root_is_autodetected(self):
-        layers = [("dm-0", "lvm", {"name": "data-boot"}), ("md126", "md", {"level": "raid5", "metadata": "1.2"}),
-                  ("nvme0n1p2", "part", {"parent": "nvme0n1"}), ("nvme0n1", "disk", {})]
+        layers = [
+            ("dm-0", "lvm", {"name": "data-boot"}),
+            ("md126", "md", {"level": "raid5", "metadata": "1.2"}),
+            ("nvme0n1p2", "part", {"parent": "nvme0n1"}),
+            ("nvme0n1", "disk", {}),
+        ]
         self.fake_root_device("/dev/mapper/data-boot", layers)
         kernel = {"BLK_DEV_DM": "y", **self.kernel_md()}
         result = self.evaluate(self.ugrd(), **kernel)
@@ -476,18 +545,32 @@ class RootCoverageTests(InspectorCase):
         self.fake_root_device("/dev/nvme0n1p2", [("nvme0n1p2", "part", {"parent": "nvme0n1"}), ("nvme0n1", "disk", {})])
         result = self.evaluate(self.ugrd())
         self.assertEqual(result["status"], "compatible")
-        self.assertEqual(result["root"], {"source": "/dev/nvme0n1p2", "layers": [], "modules": {}, "other_md": [], "mdadm_conf": "n/a"})
+        self.assertEqual(
+            result["root"],
+            {"source": "/dev/nvme0n1p2", "layers": [], "modules": {}, "other_md": [], "mdadm_conf": "n/a"},
+        )
 
     def test_md_partition_and_md_symlink_resolve_to_the_array(self):
-        self.fake_root_device("/dev/md/root", [("md127p1", "part", {"parent": "md127"}),
-                                              ("md127", "md", {"level": "raid1", "metadata": "1.2"}), ("sda", "disk", {})])
+        self.fake_root_device(
+            "/dev/md/root",
+            [
+                ("md127p1", "part", {"parent": "md127"}),
+                ("md127", "md", {"level": "raid1", "metadata": "1.2"}),
+                ("sda", "disk", {}),
+            ],
+        )
         (self.root / "dev/md").mkdir(parents=True)
         (self.root / "dev/md/root").symlink_to("../md127p1")
         result = self.evaluate(self.ugrd(), BLK_DEV_MD="y", MD_RAID1="y")
         self.assertEqual(result["status"], "incompatible")
-        self.assertEqual([l["type"] for l in result["root"]["layers"]], ["md"])
-        self.assertEqual(self.evaluate(self.ugrd('modules = ["ugrd.fs.mdraid"]'), BLK_DEV_MD="y", MD_RAID1="y")["status"], "compatible")
-        self.assertEqual(self.evaluate(self.ugrd('modules = ["ugrd.fs.mdraid"]'), BLK_DEV_MD="y")["status"], "incompatible")
+        self.assertEqual([layer["type"] for layer in result["root"]["layers"]], ["md"])
+        self.assertEqual(
+            self.evaluate(self.ugrd('modules = ["ugrd.fs.mdraid"]'), BLK_DEV_MD="y", MD_RAID1="y")["status"],
+            "compatible",
+        )
+        self.assertEqual(
+            self.evaluate(self.ugrd('modules = ["ugrd.fs.mdraid"]'), BLK_DEV_MD="y")["status"], "incompatible"
+        )
 
     def test_unknown_root_sources_are_notes_not_failures(self):
         result = self.evaluate(self.ugrd())  # no mountinfo at all
@@ -511,7 +594,9 @@ class RootCoverageTests(InspectorCase):
         self.assertEqual(result["issues"], [])
         self.assertEqual(result["root"]["layers"][0]["level"], "raid5")
         self.assertTrue(any("genkernel" in note and "md raid5" in note for note in result["notes"]))
-        self.assertEqual(self.evaluate(self.genkernel('COMPRESS_INITRD_TYPE="xz"'), BLK_DEV_MD="y")["status"], "incompatible")
+        self.assertEqual(
+            self.evaluate(self.genkernel('COMPRESS_INITRD_TYPE="xz"'), BLK_DEV_MD="y")["status"], "incompatible"
+        )
 
     def test_render_shows_root_device_and_modules(self):
         self.fake_root_device("/dev/md127", self.MD_ROOT, other_md=("md1", "md2"))
@@ -525,8 +610,11 @@ class RootCoverageTests(InspectorCase):
         self.assertIn("    ugrd.fs.mdraid: missing\n", text)
         self.assertIn("    Other md arrays: md1, md2 (mdadm.conf: not covered)\n", text)
         self.assertIn("  warning: other md arrays present", text)
-        stacked = [{"type": "lvm", "name": "vg-root"}, {"type": "crypt", "name": "cryptroot"},
-                   {"type": "md", "name": "md0", "level": "raid1", "metadata": "1.2", "uuid": ""}]
+        stacked = [
+            {"type": "lvm", "name": "vg-root"},
+            {"type": "crypt", "name": "cryptroot"},
+            {"type": "md", "name": "md0", "level": "raid1", "metadata": "1.2", "uuid": ""},
+        ]
         self.assertEqual(check.describe_layers(stacked), "lvm vg-root on crypt cryptroot on md raid1, metadata 1.2")
         self.assertEqual(check.describe_layers([]), "plain partition")
 
@@ -534,26 +622,39 @@ class RootCoverageTests(InspectorCase):
         self.fake_root_device("/dev/md127", self.MD_ROOT, other_md=("md1",))
         evidence = self.ugrd('modules = ["ugrd.fs.mdraid"]')
         self.assertEqual([i["status"] for i in evidence["issues"]], ["warning"])
-        kernel = self.write("kernel.config", "CONFIG_BLK_DEV_INITRD=y\nCONFIG_RD_XZ=y\nCONFIG_BLK_DEV_MD=y\nCONFIG_MD_RAID456=m\n")
-        run = subprocess.run([sys.executable, str(HELPER), "validate", "--kernel-config", str(kernel)],
-                             input=json.dumps(evidence), capture_output=True, text=True)
+        kernel = self.write(
+            "kernel.config", "CONFIG_BLK_DEV_INITRD=y\nCONFIG_RD_XZ=y\nCONFIG_BLK_DEV_MD=y\nCONFIG_MD_RAID456=m\n"
+        )
+        run = subprocess.run(
+            [sys.executable, str(HELPER), "validate", "--kernel-config", str(kernel)],
+            input=json.dumps(evidence),
+            capture_output=True,
+            text=True,
+        )
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn("Initramfs compression: compatible", run.stdout)
         self.assertIn("warning: other md arrays present", run.stdout)
-        run = subprocess.run([sys.executable, str(HELPER), "requirements"], input=json.dumps(evidence), capture_output=True, text=True)
+        run = subprocess.run(
+            [sys.executable, str(HELPER), "requirements"], input=json.dumps(evidence), capture_output=True, text=True
+        )
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stdout.split(), ["BLK_DEV_INITRD", "RD_XZ"])
         kernel = self.write("kernel.config", "CONFIG_BLK_DEV_INITRD=y\nCONFIG_RD_XZ=y\nCONFIG_BLK_DEV_MD=y\n")
-        run = subprocess.run([sys.executable, str(HELPER), "validate", "--kernel-config", str(kernel)],
-                             input=json.dumps(evidence), capture_output=True, text=True)
+        run = subprocess.run(
+            [sys.executable, str(HELPER), "validate", "--kernel-config", str(kernel)],
+            input=json.dumps(evidence),
+            capture_output=True,
+            text=True,
+        )
         self.assertEqual(run.returncode, 1)
         self.assertIn("CONFIG_MD_RAID456", run.stdout)
 
     def test_discover_cli_accepts_host_root(self):
         self.fake_root_device("/dev/md127", self.MD_ROOT)
         self.write("etc/kernel/install.conf", "initrd_generator=none\n")
-        run = subprocess.run([sys.executable, str(HELPER), "discover", "--host-root", str(self.root)],
-                             capture_output=True, text=True)
+        run = subprocess.run(
+            [sys.executable, str(HELPER), "discover", "--host-root", str(self.root)], capture_output=True, text=True
+        )
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(json.loads(run.stdout)["generator"], "none")
 

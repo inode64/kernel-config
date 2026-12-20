@@ -20,7 +20,7 @@ class Host:
         # Captured sysfs can contain absolute /sys links. Resolve them inside
         # the capture, never against the build host's live /sys.
         pending = deque(Path(name).parts)
-        parts = []
+        parts: list[str] = []
         links = 0
         while pending:
             part = pending.popleft()
@@ -97,35 +97,53 @@ class Aliases:
 
     def match(self, modalias):
         patterns = self.patterns[modalias.split(":", 1)[0]] + self.patterns["*"]
-        return {module for pattern, module in patterns
-                if fnmatchcase(modalias, pattern)}
+        return {module for pattern, module in patterns if fnmatchcase(modalias, pattern)}
 
 
 BUS_PARENTS = {
-    "pci": ("PCI",), "pci_express": ("PCI", "PCIEPORTBUS"),
+    "pci": ("PCI",),
+    "pci_express": ("PCI", "PCIEPORTBUS"),
     "usb": ("USB_SUPPORT", "USB"),
     # A SCSI device needs no host adapter menu: AHCI, USB storage and NVMe are
     # outside SCSI_LOWLEVEL. The shell adds it for drivers inside that menu.
     "scsi": ("BLOCK", "SCSI"),
-    "ata": ("BLOCK", "SCSI", "ATA"), "nvme": ("BLOCK",),
-    "i2c": ("I2C",), "i3c": ("I3C",), "spi": ("SPI",),
-    "hid": ("INPUT", "HID"), "serio": ("INPUT", "SERIO"),
+    "ata": ("BLOCK", "SCSI", "ATA"),
+    "nvme": ("BLOCK",),
+    "i2c": ("I2C",),
+    "i3c": ("I3C",),
+    "spi": ("SPI",),
+    "hid": ("INPUT", "HID"),
+    "serio": ("INPUT", "SERIO"),
     "hdaudio": ("SOUND", "SND", "SND_HDA"),
     "mdio_bus": ("NET", "NETDEVICES", "PHYLIB"),
-    "wmi": ("ACPI", "ACPI_WMI"), "vmbus": ("HYPERV",),
-    "virtio": ("VIRTIO_MENU",), "mmc": ("MMC",),
-    "thunderbolt": ("USB4",), "firewire": ("FIREWIRE",),
+    "wmi": ("ACPI", "ACPI_WMI"),
+    "vmbus": ("HYPERV",),
+    "virtio": ("VIRTIO_MENU",),
+    "mmc": ("MMC",),
+    "thunderbolt": ("USB4",),
+    "firewire": ("FIREWIRE",),
 }
 CLASS_PARENTS = {
-    "block": ("BLOCK",), "net": ("NET", "NETDEVICES"),
-    "input": ("INPUT",), "sound": ("SOUND", "SND"), "drm": ("DRM",),
-    "hwmon": ("HWMON",), "watchdog": ("WATCHDOG",), "rtc": ("RTC_CLASS",),
-    "tpm": ("TCG_TPM",), "gpio": ("GPIOLIB",), "pwm": ("PWM",),
-    "bluetooth": ("BT",), "ieee80211": ("WIRELESS", "WLAN", "CFG80211"),
-    "infiniband": ("INFINIBAND",), "dma": ("DMADEVICES",),
-    "powercap": ("POWERCAP",), "thermal": ("THERMAL",),
+    "block": ("BLOCK",),
+    "net": ("NET", "NETDEVICES"),
+    "input": ("INPUT",),
+    "sound": ("SOUND", "SND"),
+    "drm": ("DRM",),
+    "hwmon": ("HWMON",),
+    "watchdog": ("WATCHDOG",),
+    "rtc": ("RTC_CLASS",),
+    "tpm": ("TCG_TPM",),
+    "gpio": ("GPIOLIB",),
+    "pwm": ("PWM",),
+    "bluetooth": ("BT",),
+    "ieee80211": ("WIRELESS", "WLAN", "CFG80211"),
+    "infiniband": ("INFINIBAND",),
+    "dma": ("DMADEVICES",),
+    "powercap": ("POWERCAP",),
+    "thermal": ("THERMAL",),
     "video4linux": ("MEDIA_SUPPORT", "VIDEO_DEV"),
-    "leds": ("NEW_LEDS", "LEDS_CLASS"), "nvme": ("BLOCK",),
+    "leds": ("NEW_LEDS", "LEDS_CLASS"),
+    "nvme": ("BLOCK",),
     "ptp": ("PTP_1588_CLOCK",),
 }
 
@@ -158,12 +176,25 @@ PCIE_SERVICE_DRIVERS = {
 CORE_BUILTIN_DRIVERS = frozenset({"alarmtimer", "faux_driver"})
 
 # Structural ACPI firmware containers/resources that never bind a standalone driver.
-STRUCTURAL_ACPI_IDS = frozenset({
-    "ACPI0010", "LNXSYSTM", "LNXSYBUS", "LNXPOWER",
-    "PNP0000", "PNP0100", "PNP0103", "PNP0200",
-    "PNP0A03", "PNP0A05", "PNP0A06", "PNP0A08",
-    "PNP0C01", "PNP0C02", "PNP0C0F",
-})
+STRUCTURAL_ACPI_IDS = frozenset(
+    {
+        "ACPI0010",
+        "LNXSYSTM",
+        "LNXSYBUS",
+        "LNXPOWER",
+        "PNP0000",
+        "PNP0100",
+        "PNP0103",
+        "PNP0200",
+        "PNP0A03",
+        "PNP0A05",
+        "PNP0A06",
+        "PNP0A08",
+        "PNP0C01",
+        "PNP0C02",
+        "PNP0C0F",
+    }
+)
 
 # Well-known I2C memory/SPD sensors instantiated by i2c-smbus even when their
 # driver is absent from the running kernel.
@@ -225,36 +256,68 @@ BOOT_MOUNTPOINTS = frozenset({"/", "/boot", "/efi", "/boot/efi"})
 
 # The /sys/class/dmi/id fields that DMI_MATCH() tables compare.
 DMI_ID_FIELDS = (
-    "sys_vendor", "product_name", "product_version", "product_family", "product_sku",
-    "board_vendor", "board_name", "board_version", "bios_vendor", "bios_version",
-    "chassis_vendor", "chassis_type",
+    "sys_vendor",
+    "product_name",
+    "product_version",
+    "product_family",
+    "product_sku",
+    "board_vendor",
+    "board_name",
+    "board_version",
+    "bios_vendor",
+    "bios_version",
+    "chassis_vendor",
+    "chassis_type",
 )
 
-GENERIC_DMI_BOARDS = frozenset({
-    "default string", "to be filled by o.e.m.", "system product name",
-    "base board product name", "none", "n/a", "not applicable",
-    "not specified", "unknown", "standard pc",
-})
+GENERIC_DMI_BOARDS = frozenset(
+    {
+        "default string",
+        "to be filled by o.e.m.",
+        "system product name",
+        "base board product name",
+        "none",
+        "n/a",
+        "not applicable",
+        "not specified",
+        "unknown",
+        "standard pc",
+    }
+)
 
 SOURCE_SCAN_DIRS = {
     "acpi": (
-        "drivers/i2c", "drivers/gpio", "drivers/hwmon", "drivers/pinctrl",
-        "drivers/platform/x86", "drivers/thermal", "drivers/hid",
-        "drivers/char/tpm", "drivers/spi", "drivers/input", "drivers/tty",
+        "drivers/i2c",
+        "drivers/gpio",
+        "drivers/hwmon",
+        "drivers/pinctrl",
+        "drivers/platform/x86",
+        "drivers/thermal",
+        "drivers/hid",
+        "drivers/char/tpm",
+        "drivers/spi",
+        "drivers/input",
+        "drivers/tty",
     ),
     "i2c": (
-        "drivers/hwmon", "drivers/i2c", "drivers/rtc",
-        "drivers/misc/eeprom", "drivers/char/tpm", "drivers/input",
+        "drivers/hwmon",
+        "drivers/i2c",
+        "drivers/rtc",
+        "drivers/misc/eeprom",
+        "drivers/char/tpm",
+        "drivers/input",
     ),
     "wmi": (
-        "drivers/platform/x86", "drivers/hwmon",
-    ),
-    "dmi_hwmon": (
+        "drivers/platform/x86",
         "drivers/hwmon",
     ),
+    "dmi_hwmon": ("drivers/hwmon",),
     "platform": (
-        "drivers/gpio", "drivers/input", "drivers/platform",
-        "drivers/power", "drivers/rtc",
+        "drivers/gpio",
+        "drivers/input",
+        "drivers/platform",
+        "drivers/power",
+        "drivers/rtc",
     ),
 }
 
@@ -321,10 +384,7 @@ class SourceResolver:
                     for item in m.group(2).split():
                         if item.endswith(".o") and "/" not in item:
                             comp_sources[item].add(target)
-        comp_map = {
-            src: {t for t in targets if f"{t}.o" in direct_objs}
-            for src, targets in comp_sources.items()
-        }
+        comp_map = {src: {t for t in targets if f"{t}.o" in direct_objs} for src, targets in comp_sources.items()}
         cached = (direct_objs, comp_map)
         self._kbuild_cache[directory] = cached
         return cached
@@ -339,9 +399,9 @@ class SourceResolver:
     def match_modalias(self, modalias):
         if modalias.startswith("acpi:"):
             ids = [
-                part for part in modalias[5:].split(":")
-                if part and part not in STRUCTURAL_ACPI_IDS
-                and re.fullmatch(r"[A-Za-z0-9_]{4,16}", part)
+                part
+                for part in modalias[5:].split(":")
+                if part and part not in STRUCTURAL_ACPI_IDS and re.fullmatch(r"[A-Za-z0-9_]{4,16}", part)
             ]
             for ident in ids:
                 needle = f'"{ident}"'
@@ -369,8 +429,9 @@ class SourceResolver:
             pattern = re.compile(rf'"{re.escape(guid)}"', re.IGNORECASE)
             modules = set()
             for cfile, text in self._iter_c_files(SOURCE_SCAN_DIRS["wmi"]):
-                if (any(marker in text for marker in ("wmi_device_id", "wmi_driver", "MODULE_ALIAS"))
-                        and pattern.search(text)):
+                if any(marker in text for marker in ("wmi_device_id", "wmi_driver", "MODULE_ALIAS")) and pattern.search(
+                    text
+                ):
                     for module in self._modules_for_source(cfile):
                         modules.add(module)
                         self._wmi_sources.setdefault(module, text)
@@ -389,13 +450,13 @@ class SourceResolver:
         text = self._wmi_sources.get(module, "")
         gate = re.search(
             r"if\s*\(\s*!\s*dmi_(?:check_system|first_match)\s*\(\s*(\w+)\s*\)\s*\)\s*"
-            r"return\s+-ENODEV\b", text)
+            r"return\s+-ENODEV\b",
+            text,
+        )
         values = [value for value in identity if value]
         if not gate or not values:
             return ""
-        table = re.search(
-            rf"\bdmi_system_id\s+{re.escape(gate.group(1))}\s*\[\s*\]\s*=\s*\{{(.*?)\n\}};",
-            text, re.S)
+        table = re.search(rf"\bdmi_system_id\s+{re.escape(gate.group(1))}\s*\[\s*\]\s*=\s*\{{(.*?)\n\}};", text, re.S)
         if not table:
             return ""
         body = re.sub(r"/\*.*?\*/|//[^\n]*|^\s*#[^\n]*", "", table.group(1), flags=re.S | re.M)
@@ -415,7 +476,7 @@ class SourceResolver:
             return []
         alias = f'MODULE_ALIAS("platform:{name}")'
         id_pattern = re.compile(rf'\.name\s*=\s*"{re.escape(name)}"')
-        found = {}
+        found: dict[str, Path] = {}
         for cfile, text in self._iter_c_files(SOURCE_SCAN_DIRS["platform"]):
             if "MODULE_DEVICE_TABLE" not in text and "MODULE_ALIAS" not in text:
                 continue
@@ -425,7 +486,7 @@ class SourceResolver:
                 if not matched:
                     # { .name = DRV_NAME } with #define DRV_NAME "cros-ec-debugfs".
                     for macro, value in re.findall(r'#define\s+([A-Za-z0-9_]+)\s+"([^"]*)"', text):
-                        if value == name and re.search(rf'\.name\s*=\s*{re.escape(macro)}\b', text):
+                        if value == name and re.search(rf"\.name\s*=\s*{re.escape(macro)}\b", text):
                             matched = True
                             break
             if not matched:
@@ -455,8 +516,7 @@ class SourceResolver:
                 if not match:
                     continue
                 for item in match.group(2).split():
-                    if item.endswith(".o") and "/" not in item \
-                            and Path(item).stem.replace("-", "_") == module:
+                    if item.endswith(".o") and "/" not in item and Path(item).stem.replace("-", "_") == module:
                         symbol = match.group(1)
         if not symbol:
             return ""
@@ -466,15 +526,11 @@ class SourceResolver:
                 text = kconfig.read_text(errors="replace")
             except OSError:
                 continue
-            match = re.search(
-                rf"^config {re.escape(symbol)}\b\n(.*?)(?=^config |\Z)",
-                text, re.M | re.S)
+            match = re.search(rf"^config {re.escape(symbol)}\b\n(.*?)(?=^config |\Z)", text, re.M | re.S)
             if not match:
                 continue
             head = match.group(1).split("\nhelp", 1)[0]
-            depends = "\n".join(
-                line for line in head.splitlines()
-                if re.match(r"\s*(depends on|select)\b", line))
+            depends = "\n".join(line for line in head.splitlines() if re.match(r"\s*(depends on|select)\b", line))
             if re.search(r"\bDEBUG_FS\b", depends):
                 return "debug-only"
             if re.search(r"!X86\b", depends):
@@ -494,13 +550,12 @@ class SourceResolver:
         ids = set()
         depth = 0
         capture = None
-        chunk = []
+        chunk: list[str] = []
         for line in text.splitlines():
             stripped = line.strip()
             if stripped.startswith("#if"):
                 depth += 1
-                if capture is None and re.fullmatch(
-                        r"#ifdef CONFIG_X86_AMD_PLATFORM_DEVICE", stripped):
+                if capture is None and re.fullmatch(r"#ifdef CONFIG_X86_AMD_PLATFORM_DEVICE", stripped):
                     capture = depth
                     chunk = []
                 continue
@@ -539,7 +594,7 @@ class SourceResolver:
                 interface = re.search(r"ic([0-9A-Fa-f]{2})", modalias)
                 billboard = bool(interface and int(interface.group(1), 16) == 0x11)
                 queries.append((modalias, "usb", pattern, billboard))
-        found = {modalias: set() for modalias, *_rest in queries}
+        found: dict[str, set[str]] = {modalias: set() for modalias, *_rest in queries}
         saw = {modalias: False for modalias, *_rest in queries}
         if queries:
             for top in ("drivers", "sound"):
@@ -605,8 +660,9 @@ class SourceResolver:
             elif kind == "wmi":
                 folded[f'"{rest.lower()}"'].add(modalias)
             else:
-                match = (re.fullmatch(r"pci:v[0-9A-Fa-f]{8}d([0-9A-Fa-f]{8}).*", modalias)
-                         or re.fullmatch(r"usb:v[0-9A-Fa-f]{4}p([0-9A-Fa-f]{4}).*", modalias))
+                match = re.fullmatch(r"pci:v[0-9A-Fa-f]{8}d([0-9A-Fa-f]{8}).*", modalias) or re.fullmatch(
+                    r"usb:v[0-9A-Fa-f]{4}p([0-9A-Fa-f]{4}).*", modalias
+                )
                 if match:
                     numbers[f"0x{int(match.group(1), 16):04x}"].add(modalias)
         searches = []
@@ -618,14 +674,19 @@ class SourceResolver:
             alternatives = "|".join(number[2:] for number in numbers)
             searches.append((["-i", "-E", "-e", rf"\b0x({alternatives})\b"], numbers))
         dirs = [name for name in ("arch", "drivers", "include", "net", "sound") if (self.root / name).is_dir()]
-        found = set()
+        found: set[str] = set()
         if not dirs:
             return found
         for args, needles in searches:
             try:
                 result = subprocess.run(
                     ["grep", "-r", "-h", "-o", "--include=*.c", "--include=*.h", *args, "--", *dirs],
-                    cwd=self.root, capture_output=True, text=True, errors="replace", check=False)
+                    cwd=self.root,
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                    check=False,
+                )
             except OSError:
                 result = None
             if result is None or result.returncode not in (0, 1):
@@ -655,8 +716,9 @@ def _serial_driver_names_pci_id(kernel_srcdir, device_id):
     serial = root / "drivers/tty/serial"
     try:
         ids = (root / "include/linux/pci_ids.h").read_text(errors="replace")
-        sources = [path for path in serial.rglob("*")
-                   if path.suffix in (".c", ".h") and not path.name.endswith(".mod.c")]
+        sources = [
+            path for path in serial.rglob("*") if path.suffix in (".c", ".h") and not path.name.endswith(".mod.c")
+        ]
     except OSError:
         return None
     if not sources:
@@ -714,12 +776,16 @@ def serial_ports(host, kernel_srcdir):
         if "DSDT" not in tables or host.path("/sys/firmware/devicetree/base").exists():
             return "unknown", "native UART pruning requires an ACPI platform"
         cpuinfo = host.path("/proc/cpuinfo").read_text()
-        identity = " ".join(host.path(f"/sys/class/dmi/id/{name}").read_text()
-                            for name in ("sys_vendor", "product_name"))
-        if (not cpuinfo.strip() or not identity.strip()
-                or re.search(r"\bhypervisor\b", cpuinfo)
-                or re.search(r"QEMU|KVM|VMware|Virtual|Xen|Bochs|bhyve", identity, re.I)
-                or host.read("/sys/hypervisor/type")):
+        identity = " ".join(
+            host.path(f"/sys/class/dmi/id/{name}").read_text() for name in ("sys_vendor", "product_name")
+        )
+        if (
+            not cpuinfo.strip()
+            or not identity.strip()
+            or re.search(r"\bhypervisor\b", cpuinfo)
+            or re.search(r"QEMU|KVM|VMware|Virtual|Xen|Bochs|bhyve", identity, re.I)
+            or host.read("/sys/hypervisor/type")
+        ):
             return "unknown", "virtual machine or incomplete platform identity"
 
         for device in host.path("/sys/bus/pci/devices").iterdir():
@@ -746,8 +812,7 @@ def serial_ports(host, kernel_srcdir):
         # Use the target kernel's identifiers, including unbound PNP/ACPI UARTs.
         # Looking only at loaded modules would miss hardware disabled in .config.
         sources = list((Path(kernel_srcdir) / "drivers/tty/serial").rglob("*.c"))
-        ids = {identifier for source in sources
-               for identifier in re.findall(r'"([A-Z0-9]{7,8})"', source.read_text())}
+        ids = {identifier for source in sources for identifier in re.findall(r'"([A-Z0-9]{7,8})"', source.read_text())}
         if not {"PNP0500", "PNP0501"} <= ids:
             return "unknown", "target UART source identifiers unavailable"
         for device in host.path("/sys/bus/pnp/devices").iterdir():
@@ -760,8 +825,10 @@ def serial_ports(host, kernel_srcdir):
         if not acpi:
             return "unknown", "ACPI device inventory unavailable"
         for device in acpi:
-            identifiers = {device.name.split(":")[0],
-                           *host.read(f"/sys/bus/acpi/devices/{device.name}/modalias").split(":")}
+            identifiers = {
+                device.name.split(":")[0],
+                *host.read(f"/sys/bus/acpi/devices/{device.name}/modalias").split(":"),
+            }
             if not ids.intersection(identifiers):
                 continue
             status = host.read(f"/sys/bus/acpi/devices/{device.name}/status")
@@ -772,17 +839,18 @@ def serial_ports(host, kernel_srcdir):
     except (OSError, ValueError) as error:
         return "unknown", f"incomplete UART inventory: {error}"
 
+
 def smbios_records(table):
     handles = set()
     offset = 0
     while offset < len(table):
         if len(table) - offset < 4:
             raise ValueError("truncated SMBIOS header")
-        kind, length = table[offset:offset + 2]
+        kind, length = table[offset : offset + 2]
         end = table.find(b"\0\0", offset + length)
         if length < 4 or offset + length > len(table) or end < 0:
             raise ValueError("incomplete SMBIOS record")
-        record = table[offset:offset + length]
+        record = table[offset : offset + length]
         handle = int.from_bytes(record[2:4], "little")
         if handle in handles:
             raise ValueError("duplicate SMBIOS handle")
@@ -810,16 +878,17 @@ def ipmi_ssif(host):
             records = [r for r in smbios_records(table) if r[0] == 38]
         except OSError:
             entries = host.path("/sys/firmware/dmi/entries")
-            records = [host.path(f"/sys/firmware/dmi/entries/{d.name}/raw").read_bytes()
-                       for d in entries.iterdir() if d.name.startswith("38-")]
-        interfaces = [r[4] if len(r) >= 16 and r[0] == 38 and 16 <= r[1] <= len(r) else 0
-                      for r in records]
+            records = [
+                host.path(f"/sys/firmware/dmi/entries/{d.name}/raw").read_bytes()
+                for d in entries.iterdir()
+                if d.name.startswith("38-")
+            ]
+        interfaces = [r[4] if len(r) >= 16 and r[0] == 38 and 16 <= r[1] <= len(r) else 0 for r in records]
         if 4 in interfaces:
             return "on", "SMBIOS type 38 reports SSIF"
         if complete and interfaces and all(i in (1, 2, 3) for i in interfaces):
             devices = list(host.path("/sys/class/ipmi").iterdir())
-            if devices and all(host.path(f"/sys/class/ipmi/{d.name}/device/driver").name == "ipmi_si"
-                               for d in devices):
+            if devices and all(host.path(f"/sys/class/ipmi/{d.name}/device/driver").name == "ipmi_si" for d in devices):
                 return "off", "only system interfaces in SMBIOS and active ipmi_si"
     except (OSError, ValueError):
         return "unknown", "incomplete IPMI inventory"
@@ -828,8 +897,7 @@ def ipmi_ssif(host):
 
 def memory_ecc(host):
     """Return on/off/unknown; missing EDAC drivers never prove non-ECC RAM."""
-    controllers = [name for name in host.children("/sys/devices/system/edac/mc")
-                   if re.fullmatch(r"mc\d+", name)]
+    controllers = [name for name in host.children("/sys/devices/system/edac/mc") if re.fullmatch(r"mc\d+", name)]
     for controller in controllers:
         directory = f"/sys/devices/system/edac/mc/{controller}"
         for device in host.children(directory):
@@ -856,7 +924,7 @@ def memory_ecc(host):
         kind, length = record[:2]
         handle = int.from_bytes(record[2:4], "little")
         if kind == 16:
-            if length < 0x0f:
+            if length < 0x0F:
                 return "unknown", "incomplete SMBIOS memory array"
             arrays[handle] = record
         elif kind == 17:
@@ -865,7 +933,7 @@ def memory_ecc(host):
             devices.append(record)
 
     states = []
-    slots = defaultdict(int)
+    slots: defaultdict[int, int] = defaultdict(int)
     for device in devices:
         handle = int.from_bytes(device[4:6], "little")
         array = arrays.get(handle)
@@ -880,7 +948,7 @@ def memory_ecc(host):
             continue
         total = int.from_bytes(device[8:10], "little")
         data = int.from_bytes(device[10:12], "little")
-        if size == 0xffff or total in (0, 0xffff) or data in (0, 0xffff):
+        if size == 0xFFFF or total in (0, 0xFFFF) or data in (0, 0xFFFF):
             states.append("unknown")
         elif array[6] in (5, 6) and total > data:
             states.append("on")
@@ -951,10 +1019,12 @@ def acpi_gpio_connections(host):
     pins into ACPI events for a controller that is not identified here.
     """
     directory = "/sys/firmware/acpi/tables"
-    tables = [f"{directory}/{name}" for name in host.children(directory)
-              if re.fullmatch(r"DSDT|SSDT\d*", name)]
-    tables += [f"{directory}/dynamic/{name}" for name in host.children(f"{directory}/dynamic")
-               if re.fullmatch(r"SSDT\d*", name)]
+    tables = [f"{directory}/{name}" for name in host.children(directory) if re.fullmatch(r"DSDT|SSDT\d*", name)]
+    tables += [
+        f"{directory}/dynamic/{name}"
+        for name in host.children(f"{directory}/dynamic")
+        if re.fullmatch(r"SSDT\d*", name)
+    ]
     if f"{directory}/DSDT" not in tables:
         return None
     names = set()
@@ -972,14 +1042,14 @@ def acpi_gpio_connections(host):
             start = match.start()
             if start + 23 > len(data):
                 continue
-            length = int.from_bytes(data[start + 1:start + 3], "little")
+            length = int.from_bytes(data[start + 1 : start + 3], "little")
             end = start + 3 + length
             if length < 20 or end > len(data) or data[start + 3] != 1 or data[start + 4] > 1:
                 continue
-            offset = int.from_bytes(data[start + 17:start + 19], "little")
+            offset = int.from_bytes(data[start + 17 : start + 19], "little")
             if not 23 <= offset < 3 + length:
                 continue
-            source = data[start + offset:end].split(b"\0", 1)[0]
+            source = data[start + offset : end].split(b"\0", 1)[0]
             if re.fullmatch(rb"[\\^]*[A-Z_][A-Z0-9_]{0,3}(?:\.[A-Z_][A-Z0-9_]{0,3})*", source):
                 names.add(_acpi_name_segment(source.decode()))
     return names
@@ -1010,20 +1080,21 @@ def _firmware_id_searched(modalias):
     """True when match_modalias looked for this ACPI, I2C or WMI id."""
     if modalias.startswith("acpi:"):
         return any(
-            part and part not in STRUCTURAL_ACPI_IDS
-            and re.fullmatch(r"[A-Za-z0-9_]{4,16}", part)
-            for part in modalias[5:].split(":"))
+            part and part not in STRUCTURAL_ACPI_IDS and re.fullmatch(r"[A-Za-z0-9_]{4,16}", part)
+            for part in modalias[5:].split(":")
+        )
     if modalias.startswith("i2c:"):
         return bool(re.fullmatch(r"[A-Za-z0-9_.-]{2,32}", modalias[4:]))
     if modalias.startswith("wmi:"):
-        return bool(re.fullmatch(
-            r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}", modalias[4:]))
+        return bool(re.fullmatch(r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}", modalias[4:]))
     return False
 
 
 def _bus_modalias(modalias):
-    return bool(re.fullmatch(r"pci:v[0-9A-Fa-f]{8}d[0-9A-Fa-f]{8}.*", modalias)
-                or re.fullmatch(r"usb:v[0-9A-Fa-f]{4}p[0-9A-Fa-f]{4}.*", modalias))
+    return bool(
+        re.fullmatch(r"pci:v[0-9A-Fa-f]{8}d[0-9A-Fa-f]{8}.*", modalias)
+        or re.fullmatch(r"usb:v[0-9A-Fa-f]{4}p[0-9A-Fa-f]{4}.*", modalias)
+    )
 
 
 def _top_level_items(body):
@@ -1097,11 +1168,10 @@ def discover(host, kernel_srcdir=None):
         source_resolver.match_modalias(modalias)
         table = source_resolver.wmi_dmi_rejection(module.replace("-", "_"), dmi_identity)
         if table:
-            add("notice", "dmi-gated",
-                f"{path}: {modalias} -> {module} probes only the boards in {table}")
+            add("notice", "dmi-gated", f"{path}: {modalias} -> {module} probes only the boards in {table}")
         return bool(table)
 
-    gpio_connections = []
+    gpio_connections: list[set[str] | None] = []
 
     def gpio_unconnected(path, module, modalias):
         """Report an unbound ACPI GPIO/pin controller that no firmware device uses.
@@ -1117,8 +1187,11 @@ def discover(host, kernel_srcdir=None):
         connected = gpio_connections[0]
         if connected is None or not acpi_path or _acpi_name_segment(acpi_path) in connected:
             return False
-        add("notice", "gpio-unconnected",
-            f"{path}: {acpi_path} -> {module}: no ACPI GpioInt/GpioIo resource or _AEI uses it")
+        add(
+            "notice",
+            "gpio-unconnected",
+            f"{path}: {acpi_path} -> {module}: no ACPI GpioInt/GpioIo resource or _AEI uses it",
+        )
         return True
 
     for namespace in ("bus", "class", "subsystem"):
@@ -1144,30 +1217,34 @@ def discover(host, kernel_srcdir=None):
     # SCSI/ATA evidence also covers optical drives without media and devices
     # whose block driver is missing. Mount state does not determine necessity.
     storage_paths = {
-        path for path, subsystems in resolved.items()
+        path
+        for path, subsystems in resolved.items()
         if "block" in subsystems
         or ("scsi" in subsystems and host.read(path + "/type").isdigit())
-        or ("ata_device" in subsystems and host.read(path + "/class")
-            in {"ata", "atapi", "pmp", "semb", "zac"})
+        or ("ata_device" in subsystems and host.read(path + "/class") in {"ata", "atapi", "pmp", "semb", "zac"})
     }
     ahci_without_devices = {
-        path for path, subsystems in resolved.items()
-        if "pci" in subsystems and host.read(path + "/class").lower() == "0x010601"
+        path
+        for path, subsystems in resolved.items()
+        if "pci" in subsystems
+        and host.read(path + "/class").lower() == "0x010601"
         and not any(device.startswith(path + "/") for device in storage_paths)
     }
     for path, subsystems in sorted(resolved.items()):
         if "acpi" in subsystems and host.read(path + "/status") == "0":
             continue
-        if any(path == controller or path.startswith(controller + "/")
-               for controller in ahci_without_devices):
+        if any(path == controller or path.startswith(controller + "/") for controller in ahci_without_devices):
             if path in ahci_without_devices:
                 symbols(BUS_PARENTS["pci"], path)
                 if host.children(path + "/msi_irqs"):
                     symbols(("PCI_MSI",), path + "/msi_irqs (allocated interrupts)")
-                add("notice", "ahci-no-attached-device",
+                add(
+                    "notice",
+                    "ahci-no-attached-device",
                     f"{path}: no attached block/SCSI/ATA device observed; AHCI not added. "
                     "Unbound or incomplete sysfs cannot prove empty ports; use "
-                    "--enable-symbols=SATA_AHCI for hotplug/recovery support")
+                    "--enable-symbols=SATA_AHCI for hotplug/recovery support",
+                )
             continue
         for subsystem in sorted(subsystems):
             symbols(BUS_PARENTS.get(subsystem, ()), path)
@@ -1214,8 +1291,12 @@ def discover(host, kernel_srcdir=None):
                 modsymbols(("BT_HCIBTUSB",), f"{path} usb class=e0/01/01 (Bluetooth HCI)")
         if "scsi" in subsystems:
             scsi_type = host.read(path + "/type")
-            symbols({"0": ("BLK_DEV_SD",), "5": ("BLK_DEV_SR",),
-                     "14": ("BLK_DEV_SD",), "20": ("BLK_DEV_SD",)}.get(scsi_type, ()), path)
+            symbols(
+                {"0": ("BLK_DEV_SD",), "5": ("BLK_DEV_SR",), "14": ("BLK_DEV_SD",), "20": ("BLK_DEV_SD",)}.get(
+                    scsi_type, ()
+                ),
+                path,
+            )
             if scsi_type == "1":
                 modsymbols(("CHR_DEV_ST",), f"{path} scsi type=1 (tape)")
         if "block" in subsystems:
@@ -1310,8 +1391,7 @@ def discover(host, kernel_srcdir=None):
         if "acpi" in subsystems and not driver and not module and _acpi_physical_node_bound(host, path):
             continue
         if not driver and modalias.startswith("wmi:") and modalias[4:].upper() in FIRMWARE_DATA_WMI_GUIDS:
-            add("notice", "firmware-data",
-                f"{path}: {modalias} is the firmware's Binary MOF, not a device")
+            add("notice", "firmware-data", f"{path}: {modalias} is the firmware's Binary MOF, not a device")
             continue
 
         candidates = aliases.match(modalias) if modalias else set()
@@ -1345,8 +1425,10 @@ def discover(host, kernel_srcdir=None):
                     continue
                 if modalias.startswith("platform:"):
                     platform_name = modalias.split(":", 1)[1]
-                    if platform_name in SYNTHETIC_PLATFORM_DEVICES \
-                            or platform_name.replace("-", "_") in emitted_modules:
+                    if (
+                        platform_name in SYNTHETIC_PLATFORM_DEVICES
+                        or platform_name.replace("-", "_") in emitted_modules
+                    ):
                         continue
                     if source_resolver:
                         platform_matches = source_resolver.match_platform(platform_name)
@@ -1355,11 +1437,9 @@ def discover(host, kernel_srcdir=None):
                             block = source_resolver.autoload_block(platform_source, platform_module)
                             evidence = f"{path} (kernel source match for {modalias})"
                             if block == "debug-only":
-                                add("notice", "debug-only",
-                                    f"{evidence}: {platform_module} depends on DEBUG_FS")
+                                add("notice", "debug-only", f"{evidence}: {platform_module} depends on DEBUG_FS")
                             elif block == "not-x86" and host_is_x86(host):
-                                add("notice", "unsupported",
-                                    f"{evidence}: {platform_module} depends on !X86")
+                                add("notice", "unsupported", f"{evidence}: {platform_module} depends on !X86")
                             else:
                                 emit_module(platform_module, evidence)
                             continue
@@ -1368,8 +1448,7 @@ def discover(host, kernel_srcdir=None):
                             key = (modalias, tuple(module for module, _ in platform_matches))
                             if key not in seen_ambiguous:
                                 seen_ambiguous.add(key)
-                                add("notice", "ambiguous-source-match",
-                                    f"{path}: {modalias} -> {names}")
+                                add("notice", "ambiguous-source-match", f"{path}: {modalias} -> {names}")
                             continue
                         if modalias not in seen_unresolved:
                             seen_unresolved.add(modalias)
@@ -1378,22 +1457,21 @@ def discover(host, kernel_srcdir=None):
                 if source_resolver:
                     src_matches = source_resolver.match_modalias(modalias)
                     if len(src_matches) == 1:
-                        if dmi_gated(path, src_matches[0], modalias) \
-                                or gpio_unconnected(path, src_matches[0], modalias):
+                        if dmi_gated(path, src_matches[0], modalias) or gpio_unconnected(
+                            path, src_matches[0], modalias
+                        ):
                             continue
                         emit_module(src_matches[0], f"{path} (kernel source match for {modalias})")
                         if modalias.startswith("acpi:"):
                             hid = next((part for part in modalias[5:].split(":") if part), "")
                             if hid in source_resolver.apd_x86_ids():
-                                symbols(("X86_AMD_PLATFORM_DEVICE",),
-                                        f"{path} acpi:{hid} (AMD ACPI platform device)")
+                                symbols(("X86_AMD_PLATFORM_DEVICE",), f"{path} acpi:{hid} (AMD ACPI platform device)")
                         continue
                     if len(src_matches) > 1:
                         key = (modalias, tuple(src_matches))
                         if key not in seen_ambiguous:
                             seen_ambiguous.add(key)
-                            add("notice", "ambiguous-source-match",
-                                f"{path}: {modalias} -> {' '.join(src_matches)}")
+                            add("notice", "ambiguous-source-match", f"{path}: {modalias} -> {' '.join(src_matches)}")
                         continue
                     if not src_matches and _firmware_id_searched(modalias):
                         if modalias not in seen_unresolved:
@@ -1407,13 +1485,12 @@ def discover(host, kernel_srcdir=None):
                     seen_unresolved.add(modalias)
                     add("notice", "unresolved-alias", f"{path}: {modalias}")
         if module:
-            if not driver and (dmi_gated(path, module, modalias)
-                               or gpio_unconnected(path, module, modalias)):
+            if not driver and (dmi_gated(path, module, modalias) or gpio_unconnected(path, module, modalias)):
                 continue
             emit_module(module, f"{path} ({'bound driver' if driver else 'modalias'})")
 
     if source_resolver and pending_bus:
-        first_path = {}
+        first_path: dict[str, str] = {}
         for path, modalias in pending_bus:
             first_path.setdefault(modalias, path)
         for modalias, (status, modules) in source_resolver.match_bus_ids(first_path).items():
@@ -1421,8 +1498,7 @@ def discover(host, kernel_srcdir=None):
             if status == "matched" and len(modules) == 1:
                 emit_module(modules[0], f"{path} (kernel source match for {modalias})")
             elif status == "matched":
-                add("notice", "ambiguous-source-match",
-                    f"{path}: {modalias} -> {' '.join(modules)}")
+                add("notice", "ambiguous-source-match", f"{path}: {modalias} -> {' '.join(modules)}")
             elif status == "unsupported":
                 unsupported.append((path, modalias))
             else:
@@ -1437,18 +1513,20 @@ def discover(host, kernel_srcdir=None):
             elif len(dmi_matches) > 1:
                 unseen = [m for m in dmi_matches if m not in emitted_modules]
                 if unseen:
-                    add("notice", "ambiguous-source-match",
-                        f"/sys/class/dmi/id/board_name={board_name} -> {' '.join(dmi_matches)}")
+                    add(
+                        "notice",
+                        "ambiguous-source-match",
+                        f"/sys/class/dmi/id/board_name={board_name} -> {' '.join(dmi_matches)}",
+                    )
 
-    if unsupported:
+    if source_resolver and unsupported:
         # The tables above only cover some directories and literal id forms;
         # an id that appears anywhere else (a header macro, an enum, a driver
         # outside those directories) may still be driven.
         mentioned = source_resolver.mentioned_ids(modalias for _, modalias in unsupported)
         for path, modalias in unsupported:
             if modalias in mentioned:
-                add("notice", "unresolved-alias",
-                    f"{path}: {modalias} (the id appears in the target sources)")
+                add("notice", "unresolved-alias", f"{path}: {modalias} (the id appears in the target sources)")
             else:
                 add("notice", "unsupported", f"{path}: {modalias} (no driver in the target kernel)")
 

@@ -1,12 +1,15 @@
 """Read-only audit regressions: evidence is never a removal decision."""
 
 import importlib.util
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 
-
-SPEC = importlib.util.spec_from_file_location("kconfig_audit", Path(__file__).resolve().parents[1] / "lib/kconfig_audit.py")
+SPEC = importlib.util.spec_from_file_location(
+    "kconfig_audit", Path(__file__).resolve().parents[1] / "lib/kconfig_audit.py"
+)
+if SPEC is None or SPEC.loader is None:
+    raise ImportError("cannot load lib/kconfig_audit.py")
 audit = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(audit)
 
@@ -18,7 +21,7 @@ class AuditTests(unittest.TestCase):
         self.root = Path(temp.name)
 
     def test_help_mitigations_conditional_broken_and_quotes_remain_review_only(self):
-        (self.root / "Kconfig").write_text('''
+        (self.root / "Kconfig").write_text("""
 config NETFILTER_XT_MATCH_DCCP
     tristate '"dccp" match (DEPRECATED)'
 config NFQUEUE
@@ -40,7 +43,7 @@ config DRM_AMD_DC
         X86_64
 config ORDINARY
     bool "Ordinary driver"
-''')
+""")
         config = self.root / ".config"
         config.write_text("CONFIG_DRM_AMD_DC=y\nCONFIG_NETFILTER_XT_MATCH_DCCP=m\n# CONFIG_SAFE_NFS is not set\n")
         original = config.read_bytes()
@@ -70,7 +73,7 @@ config ORDINARY
         self.assertEqual({item["symbol"] for item in all_arch["entries"]}, {"TEST_x86", "TEST_arm64"})
 
     def test_indented_help_does_not_invent_symbols_or_prompts(self):
-        (self.root / "Kconfig").write_text('''config NORMAL
+        (self.root / "Kconfig").write_text("""config NORMAL
 \tbool "Normal option"
 \thelp
 \t  Example of a deprecated option:
@@ -79,7 +82,7 @@ config ORDINARY
 config REAL
     def_bool n
     prompt 'Deprecated interface'
-''')
+""")
         report = audit.audit(self.root, arch="all")
         self.assertEqual({item["symbol"] for item in report["entries"]}, {"NORMAL", "REAL"})
         real = next(item for item in report["entries"] if item["symbol"] == "REAL")

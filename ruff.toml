@@ -1,0 +1,39 @@
+line-length = 120
+# The oldest Python the scripts accept: newer syntax is reported as an error.
+target-version = "py311"
+
+[lint]
+select = [
+  "B",    # likely bugs and design problems
+  "C4",   # unnecessary collection construction
+  "E4",   # import errors
+  "E7",   # statement errors
+  "E9",   # runtime and syntax errors
+  "F",    # Pyflakes
+  "I",    # import ordering
+  "PERF", # avoidable performance costs
+  "PIE",  # miscellaneous unnecessary code
+  "RUF",  # ruff's own correctness checks, incl. RUF100 stale-suppression
+  "S",    # bandit: security defects
+  "SIM",  # simplifiable control flow
+  "UP",   # modern Python idioms
+]
+
+# Every entry is a measured false positive, not a defect being waved through.
+# Line length (E501) is left to the formatter: what it cannot wrap are the
+# help and diagnostic strings, which stay on one line to remain searchable.
+ignore = [
+  # S603 fires on every subprocess call regardless of how safe it is, and S607
+  # wants absolute executable paths. The scripts always pass an argv list and
+  # never shell=True (S602 stays on and still catches that), and they resolve
+  # make, modinfo and the initramfs tools through PATH deliberately, because
+  # their prefix differs between distributions.
+  "S603",
+  "S607",
+]
+
+[lint.flake8-comprehensions]
+# The tests spell Kconfig symbol tables as dict(SYMBOL="y"), the same shape
+# as the assert_values(SYMBOL="y") calls beside them. C408 still reports the
+# empty dict(), list() and tuple() calls.
+allow-dict-calls-with-keyword-arguments = true

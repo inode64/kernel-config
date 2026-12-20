@@ -3,3 +3,4 @@ linux-*/
 __pycache__/
 /reports/
 /kernel-config.sh.old
+/bin/

@@ -10,14 +10,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-SPEC = importlib.util.spec_from_file_location("download_kconfig", Path(__file__).resolve().parents[1] / "download-kconfig.py")
+SPEC = importlib.util.spec_from_file_location(
+    "download_kconfig", Path(__file__).resolve().parents[1] / "download-kconfig.py"
+)
+if SPEC is None or SPEC.loader is None:
+    raise ImportError("cannot load download-kconfig.py")
 download = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(download)
 
 
 def release(version, moniker="longterm"):
-    return {"version": version, "moniker": moniker,
-            "source": f"https://cdn.kernel.org/linux-{version}.tar.xz"}
+    return {"version": version, "moniker": moniker, "source": f"https://cdn.kernel.org/linux-{version}.tar.xz"}
 
 
 class DownloadTests(unittest.TestCase):
@@ -33,19 +36,26 @@ class DownloadTests(unittest.TestCase):
 
     def archive(self, mode="w:xz", extra=(), documentation=True):
         archive = self.root / "fixture.tar"
-        entries = [("Kconfig", b"config ROOT\n"),
-                   ("drivers/example/Kconfig.debug", b"config DEBUG\n"),
-                   ("scripts/Kconfig.include", b"include\n"),
-                   ("kernel/Kconfig.preempt", b"config PREEMPT\n"),
-                   ("drivers/example/example.c", b"discard\n"),
-                   ("discard/only.c", b"discard\n"),
-                   ("empty/", None), ("Kconfig.directory/", None)]
+        entries = [
+            ("Kconfig", b"config ROOT\n"),
+            ("drivers/example/Kconfig.debug", b"config DEBUG\n"),
+            ("scripts/Kconfig.include", b"include\n"),
+            ("kernel/Kconfig.preempt", b"config PREEMPT\n"),
+            ("drivers/example/example.c", b"discard\n"),
+            ("discard/only.c", b"discard\n"),
+            ("empty/", None),
+            ("Kconfig.directory/", None),
+        ]
         if documentation:
-            entries.extend([("Documentation/index.rst", b"Docs\n"),
-                            ("Documentation/images/logo.bin", bytes(range(256))),
-                            ("Documentation/.hidden", b"hidden\n"),
-                            ("Documentation/tool.sh", b"#!/bin/sh\nexit 0\n"),
-                            ("Documentation/empty/", None)])
+            entries.extend(
+                [
+                    ("Documentation/index.rst", b"Docs\n"),
+                    ("Documentation/images/logo.bin", bytes(range(256))),
+                    ("Documentation/.hidden", b"hidden\n"),
+                    ("Documentation/tool.sh", b"#!/bin/sh\nexit 0\n"),
+                    ("Documentation/empty/", None),
+                ]
+            )
         with tarfile.open(archive, mode) as output:
             for name, content in entries:
                 member = tarfile.TarInfo(f"{self.root_name}/{name}")
@@ -73,17 +83,23 @@ class DownloadTests(unittest.TestCase):
                 return result
 
     def test_selects_numeric_latest_stable_and_mainline(self):
-        releases = [release("6.12.9"), release("6.12.100"), release("6.18.5"),
-                    release("6.18.10"), release("6.19.1", "stable"),
-                    release("7.4-rc3", "mainline"), release("6.12.999-rc1", "stable")]
-        self.assertEqual([item["version"] for item in download.select_releases(releases)],
-                         ["6.12.100", "6.18.10", "7.4-rc3"])
+        releases = [
+            release("6.12.9"),
+            release("6.12.100"),
+            release("6.18.5"),
+            release("6.18.10"),
+            release("6.19.1", "stable"),
+            release("7.4-rc3", "mainline"),
+            release("6.12.999-rc1", "stable"),
+        ]
+        self.assertEqual(
+            [item["version"] for item in download.select_releases(releases)], ["6.12.100", "6.18.10", "7.4-rc3"]
+        )
         releases[-2] = release("7.4", "mainline")
         self.assertEqual(download.select_releases(releases)[-1]["version"], "7.4")
 
     def test_missing_branch_or_mainline_fails(self):
-        for releases in ([release("6.18.1"), release("7.4", "mainline")],
-                         [release("6.12.1"), release("6.18.1")]):
+        for releases in ([release("6.18.1"), release("7.4", "mainline")], [release("6.12.1"), release("6.18.1")]):
             with self.subTest(releases=releases), self.assertRaises(ValueError):
                 download.select_releases(releases)
 
@@ -103,17 +119,23 @@ class DownloadTests(unittest.TestCase):
                         target = tree / relative
                         if relative.parts[0] == "Documentation":
                             if member.isfile():
-                                self.assertEqual(target.read_bytes(), original.extractfile(member).read())
+                                # extractfile() only returns None for members that are not files.
+                                self.assertEqual(target.read_bytes(), original.extractfile(member).read())  # type: ignore[union-attr]
                                 self.assertEqual(target.stat().st_mode & 0o777, member.mode)
                                 self.assertEqual(target.stat().st_mtime, member.mtime)
                             elif member.isdir():
                                 self.assertTrue(target.is_dir())
                             elif member.issym():
                                 self.assertEqual(str(target.readlink()), member.linkname)
-                outside = {path.relative_to(tree).as_posix() for path in tree.rglob("*")
-                           if path.is_file() and path.relative_to(tree).parts[0] != "Documentation"}
-                self.assertEqual(outside, {"Kconfig", "drivers/example/Kconfig.debug",
-                                           "scripts/Kconfig.include", "kernel/Kconfig.preempt"})
+                outside = {
+                    path.relative_to(tree).as_posix()
+                    for path in tree.rglob("*")
+                    if path.is_file() and path.relative_to(tree).parts[0] != "Documentation"
+                }
+                self.assertEqual(
+                    outside,
+                    {"Kconfig", "drivers/example/Kconfig.debug", "scripts/Kconfig.include", "kernel/Kconfig.preempt"},
+                )
                 for path in tree.rglob("*"):
                     if path.is_dir() and path.relative_to(tree).parts[0] != "Documentation":
                         self.assertTrue(any(path.iterdir()), path)
@@ -185,14 +207,17 @@ class DownloadTests(unittest.TestCase):
         def urlopen(request, timeout):
             url = request if isinstance(request, str) else request.full_url
             response = io.BytesIO(responses[url])
-            response.headers = {"Content-Length": str(len(responses[url]))}
+            response.headers = {"Content-Length": str(len(responses[url]))}  # type: ignore[attr-defined]
             return response
 
-        with (patch.object(download.urllib.request, "urlopen", side_effect=urlopen),
-              patch.object(Path, "cwd", return_value=self.output)):
+        with (
+            patch.object(download.urllib.request, "urlopen", side_effect=urlopen),
+            patch.object(Path, "cwd", return_value=self.output),
+        ):
             self.assertEqual(download.main([]), 0)
-        self.assertEqual({path.name for path in self.output.iterdir()},
-                         {"linux-6.12.100", "linux-6.18.10", "linux-7.4-rc3"})
+        self.assertEqual(
+            {path.name for path in self.output.iterdir()}, {"linux-6.12.100", "linux-6.18.10", "linux-7.4-rc3"}
+        )
         for tree in self.output.iterdir():
             self.assertEqual((tree / "Kconfig").read_bytes(), b"config ROOT\n")
             self.assertEqual((tree / "Documentation/index.rst").read_bytes(), b"Docs\n")

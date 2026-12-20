@@ -144,7 +144,7 @@ The ugrd adapter supports the verified 2.x XZ/ZSTD/uncompressed interface. It ch
 
 **Root coverage.** The inspection also reads `/proc/self/mountinfo` and sysfs (never `blkid`, `mdadm` or `lvm`) to learn which layers sit under `/`: md arrays (`md/level`, `md/metadata_version`, `md/uuid`), LVM and LUKS device-mapper targets (`dm/uuid` prefix), partitions and nested `slaves/`. The inspected host is `--host-root` of the discover phase (`HOST_ROOT`, default `/`), so a chroot can be checked. With ugrd, each layer needs its module in the image: `ugrd.fs.mdraid` for md, `ugrd.fs.lvm` for LVM, `ugrd.crypto.cryptsetup` for LUKS. When the root is a device-mapper node (LVM or LUKS, possibly on md), ugrd 2.x's `_autodetect_dm` follows the slaves recursively and enables every one of them, so an unlisted module is reported as `autodetected` with a **warning** that recommends listing it. That autodetection is off when `hostonly`, `autodetect_dm` or the layer's switch (`autodetect_lvm`, `autodetect_raid`, `autodetect_luks`) is `false`, and it does not cover a root mounted directly from `/dev/mdN`: there it stops at «No device mapper name found» and never reaches the `linux_raid_member` check, so a host with root on `/dev/md127` (RAID5, metadata 0.90) got an initramfs without `mdadm`. In those cases an unlisted module is **incompatible**. When other md arrays exist, `ugrd.fs.mdraid` copies the host `/etc/mdadm.conf` and runs `mdadm --assemble --scan`; if that file has no `ARRAY` entry for the root array's UUID (and no `[copies.*]` entry replaces `/etc/mdadm.conf`), assembly depends on scanning every member at boot, so the report emits a **warning** (a slow USB member can leave another array half assembled). The final `.config` must provide the layer symbols as `y` or `m`: `BLK_DEV_MD` plus the level symbol (`MD_RAID0`, `MD_RAID1`, `MD_RAID10`, `MD_RAID456`, `MD_LINEAR`) for md, `BLK_DEV_DM` for LVM, `BLK_DEV_DM` and `DM_CRYPT` for LUKS. With genkernel the root device is reported as a note only (its `--mdadm`/`--lvm`/`--luks` options are not inspected). Roots that are not a single block device (btrfs multi-device, zfs, nfs, `rootfs`) and `/dev/root` are reported as notes, not failures. Warnings are shown but never fail validation or `--strict`.
 
-```
+```text
 Initramfs compression: incompatible
   Generator: ugrd 2.2.0 (only installed supported generator (inferred))
   Producer format: xz
@@ -794,7 +794,7 @@ These options change kernel build configuration and defaults. They do not create
     every consumer:
 
     | Symbols | Consumer | Left out when |
-    |---|---|---|
+    | --- | --- | --- |
     | `EDAC` | memory controller events (`ras:mc_event`) | DRAM ECC is off |
     | `ACPI_APEI`, `ACPI_APEI_GHES`, `ACPI_APEI_PCIEAER` | firmware-first errors (HEST) and machine checks saved in ERST; when the firmware keeps AER through `_OSC`, PCIe errors arrive through GHES and reach `ras:aer_event` and device recovery only with `ACPI_APEI_PCIEAER` | `/sys/firmware/acpi/tables` has no `HEST` (GHES, `ACPI_APEI_PCIEAER`), or neither `HEST` nor `ERST` (APEI) |
     | `MEMORY_FAILURE`, `MEMORY_HOTPLUG` | memory failure events and page offlining, which uses `/sys/devices/system/memory/{soft,hard}_offline_page` (built with `MEMORY_HOTPLUG`) | DRAM ECC is off and no CXL memory device (PCI class 0502) is present |
@@ -1390,8 +1390,13 @@ download fails. Generated `linux-*` folders are already ignored by Git.
 The regression suite exercises both entry points with temporary kernel fixtures and substitutes `make`, `scripts/config`, and module probes. It never loads or unloads real modules.
 
 ```bash
-bash -n kernel-config.sh
-shellcheck kernel-config.sh
+make tools   # once: installs the pinned analysis tools under bin/ (needs Go, Python and Node.js 22+)
+make check   # the static checks, then the regression suite
+```
+
+`make check-static` runs only the static checks: the layout of the shell and Python files (`shfmt`, `ruff format`), `bash -n`, `shellcheck`, `ruff check`, `mypy`, `actionlint`, `yamllint` and `markdownlint`. `make fmt` rewrites the shell and Python files in that layout. `make test` runs only the regression suite:
+
+```bash
 bash tests/test-performance-controls.sh
 python3 -m unittest discover -s tests -v
 ```

@@ -20,9 +20,12 @@ BRANCHES = ("6.12", "6.18", "7.3")
 def select_releases(releases):
     selected = []
     for branch in BRANCHES:
-        matches = [release for release in releases
-                   if re.fullmatch(re.escape(branch) + r"\.\d+", release["version"])
-                   and release["moniker"] in ("stable", "longterm")]
+        matches = [
+            release
+            for release in releases
+            if re.fullmatch(re.escape(branch) + r"\.\d+", release["version"])
+            and release["moniker"] in ("stable", "longterm")
+        ]
         if not matches:
             raise ValueError(f"No stable release found for {branch}.x")
         selected.append(max(matches, key=lambda release: int(release["version"].split(".")[-1])))
@@ -64,8 +67,11 @@ def download_snapshot(release, destination):
         stage = Path(temporary)
         archive_path = stage / "source.tar"
         # git.kernel.org rejects the default Python urllib user agent for snapshots.
-        request = urllib.request.Request(release["source"], headers={"User-Agent": "kernel-config-snapshots/1.0"})
-        with urllib.request.urlopen(request, timeout=60) as response:
+        # S310: select_releases() only lets HTTPS sources through.
+        request = urllib.request.Request(  # noqa: S310
+            release["source"], headers={"User-Agent": "kernel-config-snapshots/1.0"}
+        )
+        with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
             with archive_path.open("wb") as output:
                 shutil.copyfileobj(response, output)
             expected = response.headers.get("Content-Length")
@@ -78,10 +84,12 @@ def download_snapshot(release, destination):
         tree = stage / "tree" / root_name
         if not (tree / "Kconfig").is_file() or not (tree / "Documentation").is_dir():
             raise ValueError(f"Archive lacks Kconfig or Documentation for {release['version']}")
-        kconfigs = sum(not member.isdir() and PurePosixPath(member.name).name.startswith("Kconfig")
-                       for member in members)
-        documents = sum(not member.isdir() and PurePosixPath(member.name).parts[1] == "Documentation"
-                        for member in members)
+        kconfigs = sum(
+            not member.isdir() and PurePosixPath(member.name).name.startswith("Kconfig") for member in members
+        )
+        documents = sum(
+            not member.isdir() and PurePosixPath(member.name).parts[1] == "Documentation" for member in members
+        )
         check_destination(target)
         tree.rename(target)
     print(f"Created {target}: {kconfigs} Kconfig* files, {documents} Documentation files/links", flush=True)
@@ -90,8 +98,13 @@ def download_snapshot(release, destination):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("destination", nargs="?", type=Path, default=Path.cwd(),
-                        help="parent directory for linux-VERSION folders (default: current directory)")
+    parser.add_argument(
+        "destination",
+        nargs="?",
+        type=Path,
+        default=Path.cwd(),
+        help="parent directory for linux-VERSION folders (default: current directory)",
+    )
     args = parser.parse_args(argv)
     try:
         if not hasattr(tarfile, "data_filter"):
@@ -104,8 +117,16 @@ def main(argv=None):
         destination.mkdir(parents=True, exist_ok=True)
         for release in releases:
             download_snapshot(release, destination)
-    except (OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError,
-            urllib.error.URLError, http.client.HTTPException) as error:
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        EOFError,
+        tarfile.TarError,
+        urllib.error.URLError,
+        http.client.HTTPException,
+    ) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
