@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path, PurePosixPath
 
 RELEASES_URL = "https://www.kernel.org/releases.json"
-BRANCHES = ("6.12", "6.18")
+BRANCHES = ("6.12", "6.18", "7.3")
 
 
 def select_releases(releases):
