@@ -1397,7 +1397,7 @@ make tools   # once: installs the pinned analysis tools under bin/ (needs Go, Py
 make check   # the static checks, then the regression suite
 ```
 
-`make check-static` runs only the static checks: the layout of the shell and Python files (`shfmt`, `ruff format`), `bash -n`, `shellcheck`, `ruff check`, `mypy`, `actionlint`, `yamllint` and `markdownlint`. `make fmt` rewrites the shell and Python files in that layout. `make test` runs only the regression suite:
+`make check-static` runs only the static checks: the layout of the shell and Python files (`shfmt`, `ruff format`), `bash -n`, `shellcheck`, `ruff check`, `mypy`, `actionlint`, `yamllint` and `markdownlint`. `make fmt` rewrites the shell and Python files in that layout. Each setting is one field of `Options` in `kernel-config.py`, whose type lists the values it accepts: `mypy` rejects a misspelt option or a comparison with a value the option cannot hold, and `tests/test_definitions.py` checks that `--help` names every setting and every accepted value. `make test` runs only the regression suite:
 
 ```bash
 bash tests/test-performance-controls.sh

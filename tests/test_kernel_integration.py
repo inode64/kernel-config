@@ -73,7 +73,12 @@ class KernelIntegrationTests(unittest.TestCase):
 
     def run_script(self, *args):
         result = subprocess.run(
-            [str(self.script), str(self.tree), *args], env=self.env, capture_output=True, text=True, timeout=180
+            [str(self.script), str(self.tree), *args],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
         )
         self.assertEqual((self.source / ".config").read_bytes(), self.original)
         self.assertFalse(list(self.tree.glob(".kernel-config.*")))
@@ -102,7 +107,12 @@ class KernelIntegrationTests(unittest.TestCase):
                 capture_output=True,
             )
         result = subprocess.run(
-            ["make", "-C", str(self.tree), "olddefconfig"], env=self.env, capture_output=True, text=True, timeout=180
+            ["make", "-C", str(self.tree), "olddefconfig"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
         )
         self.assert_success(result)
         self.assert_values(**values)
@@ -1226,8 +1236,9 @@ class KernelIntegrationTests(unittest.TestCase):
             driver.mkdir(parents=True)
             (driver / "module").symlink_to(f"/sys/module/{module}")
             (device / "driver").symlink_to(f"/sys/bus/pci/drivers/{name}")
-        (device / "msi_irqs").mkdir()
-        (device / "msi_irqs/32").write_text("msix\n")
+        net = host / "sys/bus/pci/devices/net"
+        (net / "msi_irqs").mkdir()
+        (net / "msi_irqs/32").write_text("msix\n")
         scsi = host / "sys/bus/scsi/devices/0:0:0:0"
         scsi.mkdir(parents=True)
         (scsi / "type").write_text("0\n")

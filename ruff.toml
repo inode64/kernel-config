@@ -4,15 +4,25 @@ target-version = "py311"
 
 [lint]
 select = [
+  "A",    # names that shadow a builtin
   "B",    # likely bugs and design problems
+  "BLE",  # except clauses that swallow every exception
   "C4",   # unnecessary collection construction
   "E4",   # import errors
   "E7",   # statement errors
   "E9",   # runtime and syntax errors
+  "EXE",  # shebang and executable bit that disagree
   "F",    # Pyflakes
   "I",    # import ordering
+  # Implicit string concatenation on one line or across a backslash: a missing
+  # comma in a list of symbols. ISC003, a style preference, is not selected.
+  "ISC001",
+  "ISC002",
   "PERF", # avoidable performance costs
+  "PGH",  # blanket noqa and type: ignore comments
   "PIE",  # miscellaneous unnecessary code
+  "PLE",  # pylint errors
+  "PLW",  # pylint warnings, incl. subprocess.run without an explicit check
   "RUF",  # ruff's own correctness checks, incl. RUF100 stale-suppression
   "S",    # bandit: security defects
   "SIM",  # simplifiable control flow

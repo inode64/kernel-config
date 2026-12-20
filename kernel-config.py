@@ -17,10 +17,10 @@ import time
 import tomllib
 import zlib
 from collections import defaultdict, deque
+from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal, get_args, get_origin, get_type_hints
 
 # Initramfs compression, boot images and root device coverage
 
@@ -2962,7 +2962,7 @@ Notes:
   --strict rejects unmet config requests and changed protected symbols after olddefconfig.
   --sched-cache accepts: none, on, off (default: none).
   --kernel-compression accepts: keep, gzip, bzip2, lzma, xz, lzo, lz4, zstd.
-  --initrd-compression also accepts auto (detected requirements) and none (uncompressed support).
+  --initrd-compression accepts: keep, auto (detected requirements), none (uncompressed support), gzip, bzip2, lzma, xz, lzo, lz4, zstd.
   --initrd-compression adds decoders without removing existing decoders or changing the producer.
   --initramfs-generator accepts auto, genkernel, ugrd, none (default: auto).
   --initramfs-config and --initramfs-image are optional read-only inputs.
@@ -3005,6 +3005,7 @@ Notes:
   --native-cpu accepts: none, auto, on, or off. auto detects local hardware acceleration;
     on also enables -march=native (x86_64, kernel 6.16+; build on the target CPU).
   --native-arch (alias --nativer-arch) adds detected local device support; needs Python 3.11+.
+  --cpu-vendor-filter accepts: none, auto, amd, intel.
   --video-support accepts: none, auto, amd, intel, nvidia, nouveau, ast, mgag200.
   --host-type accepts: none, auto, baremetal (alias: native), qemu (alias: kvm), vmware, hyperv, virtualbox.
   --uefi-support accepts: none, auto, on, off.
@@ -3023,89 +3024,114 @@ Notes:
   --applications accepts a comma-separated list of app profiles.
   KERNEL_SRCDIR and CONFIG_FILE can be passed as positional arguments or via flags."""
 
-DEFAULTS = {
-    "DRY_RUN": False,
-    "CHECK": False,
-    "AUDIT_KCONFIG": False,
-    "STRICT": False,
-    "SCHED_CACHE": "none",
-    "DISABLE_SYMBOLS": "none",
-    "MODULE_SYMBOLS": "none",
-    "ENABLE_SYMBOLS": "none",
-    "PREEMPTION": "keep",
-    "PREEMPT_DYNAMIC": "keep",
-    "TICK_MODE": "keep",
-    "THP": "keep",
-    "THP_SHMEM": "keep",
-    "LRU_GEN": "keep",
-    "ZSWAP": "keep",
-    "ZSWAP_COMPRESSOR": "keep",
-    "ZRAM": "keep",
-    "ZRAM_COMPRESSOR": "keep",
-    "NUMA_BALANCING": "keep",
-    "KMALLOC_PARTITION": "keep",
-    "TCP_CONGESTION": "keep",
-    "DEFAULT_QDISC": "keep",
-    "IO_URING": "keep",
-    "PRUNE_RUNTIME_VERIFICATION": False,
-    "KERNEL_COMPRESSION": "keep",
-    "INITRD_COMPRESSION": "keep",
-    "INITRAMFS_GENERATOR": "auto",
-    "INITRAMFS_CONFIG": "",
-    "INITRAMFS_IMAGE": "",
-    "INITRAMFS_COMPRESSION": "auto",
-    "UCLAMP": "keep",
-    "AUTOGROUP": "keep",
-    "MODULE_FORCE_LOAD": "keep",
-    "MODULE_FORCE_UNLOAD": "keep",
-    "NFS_UDP": "keep",
-    "OBSOLETE_CRYPTO": "keep",
-    "FIRMWARE_COMPRESSION": "keep",
-    "OPTIMIZATION_PROFILE": "none",
-    "VALIDATION_MODE": "warn",
-    "PREEMPT_MODE": "auto",
-    "TIMER_HZ": "auto",
-    "SCHED_CACHE_MODE": "auto",
-    "MGLRU_MODE": "auto",
-    "NUMA_BALANCING_MODE": "auto",
-    "NATIVE_CPU": "none",
-    "NATIVE_ARCH": False,
-    "PRUNE_OBSERVABILITY": False,
-    "PRUNE_LEGACY": False,
-    "PRUNE_DEBUG_TRACE": False,
-    "PRUNE_HARDENING": False,
-    "PRUNE_SELFTEST": False,
-    "PRUNE_SANITIZERS": False,
-    "PRUNE_COVERAGE": False,
-    "PRUNE_FAULT_INJECTION": False,
-    "PRUNE_DANGEROUS": False,
-    "PRUNE_UNUSED_MODULES": False,
-    "CPU_VENDOR_FILTER": "none",
-    "VIDEO_SUPPORT": "none",
-    "UEFI_SUPPORT": "none",
-    "INITRD_SUPPORT": "none",
-    "TPM_SUPPORT": "none",
-    "DMA_ENGINE_SUPPORT": "none",
-    "INTEL_IDXD": "none",
-    "IPMI_SSIF": "none",
-    "SERIAL_SUPPORT": "none",
-    "IOMMU_SUPPORT": "none",
-    "NUMA_SUPPORT": "none",
-    "NR_CPUS": "none",
-    "PROTECTED_CONFIG_SYMBOLS": "CONFIG_ARCH_PKEY_BITS",
-    "APPLICATIONS": "none",
-    "HOST_TYPE": "none",
-    "PLATFORM_DRIVERS": "none",
-    "PRUNE_BPF": False,
-    "PRUNE_COMPAT32": False,
-    "PRUNE_UNUSED_NET": False,
-    "PRUNE_OLD_HW": False,
-    "PRUNE_X86_OLD_PLATFORMS": False,
-    "PRUNE_LEGACY_ATA": False,
-    "PRUNE_INSECURE": False,
-    "PRUNE_RADIOS": False,
-    "PRUNE_DMA_ATTACK_SURFACE": False,
-}
+KeepOnOff = Literal["keep", "on", "off"]
+AutoOnOff = Literal["auto", "on", "off"]
+NoneAutoOnOff = Literal["none", "auto", "on", "off"]
+# Auto-detection can leave these in an option; they are never accepted as input.
+DETECTED = ("multiple", "unknown")
+
+
+@dataclass
+class Options:
+    """Every setting with its default; a Literal type lists the values the setting accepts.
+
+    mypy checks each option name and value the script compares against these types, and
+    CHOICES, which validates the input, is derived from them.
+    """
+
+    DRY_RUN: bool = False
+    CHECK: bool = False
+    AUDIT_KCONFIG: bool = False
+    STRICT: bool = False
+    SCHED_CACHE: Literal["none", "on", "off"] = "none"
+    DISABLE_SYMBOLS: str = "none"
+    MODULE_SYMBOLS: str = "none"
+    ENABLE_SYMBOLS: str = "none"
+    PREEMPTION: Literal["keep", "none", "voluntary", "full", "lazy", "rt"] = "keep"
+    PREEMPT_DYNAMIC: KeepOnOff = "keep"
+    TICK_MODE: Literal["keep", "periodic", "idle", "full"] = "keep"
+    THP: Literal["keep", "off", "always", "madvise", "never"] = "keep"
+    THP_SHMEM: Literal["keep", "never", "always", "within_size", "advise"] = "keep"
+    LRU_GEN: KeepOnOff = "keep"
+    ZSWAP: KeepOnOff = "keep"
+    ZSWAP_COMPRESSOR: Literal["keep", "lzo", "lz4", "lz4hc", "zstd", "deflate", "842"] = "keep"
+    ZRAM: Literal["keep", "off", "module", "builtin"] = "keep"
+    ZRAM_COMPRESSOR: Literal["keep", "lzo-rle", "lzo", "lz4", "lz4hc", "zstd", "deflate", "842"] = "keep"
+    NUMA_BALANCING: KeepOnOff = "keep"
+    KMALLOC_PARTITION: Literal["keep", "off", "random", "typed"] = "keep"
+    TCP_CONGESTION: Literal["keep", "cubic", "bbr", "reno"] = "keep"
+    DEFAULT_QDISC: Literal["keep", "pfifo_fast", "fq", "fq_codel", "fq_pie", "codel", "sfq"] = "keep"
+    IO_URING: KeepOnOff = "keep"
+    PRUNE_RUNTIME_VERIFICATION: bool = False
+    KERNEL_COMPRESSION: Literal["keep", "gzip", "bzip2", "lzma", "xz", "lzo", "lz4", "zstd"] = "keep"
+    INITRD_COMPRESSION: Literal["keep", "auto", "none", "gzip", "bzip2", "lzma", "xz", "lzo", "lz4", "zstd"] = "keep"
+    INITRAMFS_GENERATOR: Literal["auto", "none", "genkernel", "ugrd"] = "auto"
+    INITRAMFS_CONFIG: str = ""
+    INITRAMFS_IMAGE: str = ""
+    INITRAMFS_COMPRESSION: Literal[
+        "auto", "none", "best", "fastest", "gzip", "bzip2", "lzma", "xz", "lzo", "lz4", "zstd"
+    ] = "auto"
+    UCLAMP: KeepOnOff = "keep"
+    AUTOGROUP: KeepOnOff = "keep"
+    MODULE_FORCE_LOAD: KeepOnOff = "keep"
+    MODULE_FORCE_UNLOAD: KeepOnOff = "keep"
+    NFS_UDP: KeepOnOff = "keep"
+    OBSOLETE_CRYPTO: KeepOnOff = "keep"
+    FIRMWARE_COMPRESSION: KeepOnOff = "keep"
+    OPTIMIZATION_PROFILE: Literal["none", "auto", "server", "desktop", "realtime"] = "none"
+    VALIDATION_MODE: Literal["warn", "strict"] = "warn"
+    PREEMPT_MODE: Literal["auto", "none", "voluntary", "lazy", "full", "rt"] = "auto"
+    TIMER_HZ: Literal["auto", "100", "250", "300", "1000"] = "auto"
+    SCHED_CACHE_MODE: AutoOnOff = "auto"
+    MGLRU_MODE: AutoOnOff = "auto"
+    NUMA_BALANCING_MODE: AutoOnOff = "auto"
+    NATIVE_CPU: NoneAutoOnOff = "none"
+    NATIVE_ARCH: bool = False
+    PRUNE_OBSERVABILITY: bool = False
+    PRUNE_LEGACY: bool = False
+    PRUNE_DEBUG_TRACE: bool = False
+    PRUNE_HARDENING: bool = False
+    PRUNE_SELFTEST: bool = False
+    PRUNE_SANITIZERS: bool = False
+    PRUNE_COVERAGE: bool = False
+    PRUNE_FAULT_INJECTION: bool = False
+    PRUNE_DANGEROUS: bool = False
+    PRUNE_UNUSED_MODULES: bool = False
+    CPU_VENDOR_FILTER: Literal["none", "auto", "amd", "intel", "unknown"] = "none"
+    VIDEO_SUPPORT: Literal[
+        "none", "auto", "amd", "intel", "nvidia", "nouveau", "ast", "mgag200", "multiple", "unknown"
+    ] = "none"
+    UEFI_SUPPORT: str = "none"
+    INITRD_SUPPORT: str = "none"
+    TPM_SUPPORT: str = "none"
+    DMA_ENGINE_SUPPORT: str = "none"
+    INTEL_IDXD: NoneAutoOnOff = "none"
+    IPMI_SSIF: NoneAutoOnOff = "none"
+    SERIAL_SUPPORT: Literal["none", "auto"] = "none"
+    IOMMU_SUPPORT: str = "none"
+    NUMA_SUPPORT: str = "none"
+    NR_CPUS: str = "none"
+    PROTECTED_CONFIG_SYMBOLS: str = "CONFIG_ARCH_PKEY_BITS"
+    APPLICATIONS: str = "none"
+    HOST_TYPE: Literal["none", "auto", "baremetal", "qemu", "vmware", "hyperv", "virtualbox", "unknown"] = "none"
+    PLATFORM_DRIVERS: Literal["none", "auto"] = "none"
+    PRUNE_BPF: bool = False
+    PRUNE_COMPAT32: bool = False
+    PRUNE_UNUSED_NET: bool = False
+    PRUNE_OLD_HW: bool = False
+    PRUNE_X86_OLD_PLATFORMS: bool = False
+    PRUNE_LEGACY_ATA: bool = False
+    PRUNE_INSECURE: bool = False
+    PRUNE_RADIOS: bool = False
+    PRUNE_DMA_ATTACK_SURFACE: bool = False
+    ALL_OPTIMIZATIONS: bool = False
+    # Derived by validate_options.
+    applications: list[str] = field(default_factory=list)
+    preempt: str = ""
+
+
+# ALL_OPTIMIZATIONS is set only by --all-optimizations, through PRESET, never as NAME=value.
+DEFAULTS = {name: value for name, value in vars(Options()).items() if name.isupper() and name != "ALL_OPTIMIZATIONS"}
 PRESET = {
     "ALL_OPTIMIZATIONS": True,
     "OPTIMIZATION_PROFILE": "server",
@@ -3129,48 +3155,9 @@ PRESET = {
     "PRUNE_DMA_ATTACK_SURFACE": True,
 }
 CHOICES = {
-    "INTEL_IDXD": "none auto on off",
-    "IPMI_SSIF": "none auto on off",
-    "SERIAL_SUPPORT": "none auto",
-    "PREEMPTION": "keep none voluntary full lazy rt",
-    "PREEMPT_DYNAMIC": "keep on off",
-    "TICK_MODE": "keep periodic idle full",
-    "THP": "keep off always madvise never",
-    "THP_SHMEM": "keep never always within_size advise",
-    "LRU_GEN": "keep on off",
-    "ZSWAP": "keep on off",
-    "ZSWAP_COMPRESSOR": "keep lzo lz4 lz4hc zstd deflate 842",
-    "ZRAM": "keep off module builtin",
-    "ZRAM_COMPRESSOR": "keep lzo-rle lzo lz4 lz4hc zstd deflate 842",
-    "NUMA_BALANCING": "keep on off",
-    "KMALLOC_PARTITION": "keep off random typed",
-    "TCP_CONGESTION": "keep cubic bbr reno",
-    "DEFAULT_QDISC": "keep pfifo_fast fq fq_codel fq_pie codel sfq",
-    "IO_URING": "keep on off",
-    "UCLAMP": "keep on off",
-    "AUTOGROUP": "keep on off",
-    "MODULE_FORCE_LOAD": "keep on off",
-    "MODULE_FORCE_UNLOAD": "keep on off",
-    "NFS_UDP": "keep on off",
-    "OBSOLETE_CRYPTO": "keep on off",
-    "INITRAMFS_GENERATOR": "auto none genkernel ugrd",
-    "INITRAMFS_COMPRESSION": "auto none best fastest gzip bzip2 lzma xz lzo lz4 zstd",
-    "INITRD_COMPRESSION": "keep auto none gzip bzip2 lzma xz lzo lz4 zstd",
-    "KERNEL_COMPRESSION": "keep gzip bzip2 lzma xz lzo lz4 zstd",
-    "FIRMWARE_COMPRESSION": "keep on off",
-    "SCHED_CACHE": "none on off",
-    "OPTIMIZATION_PROFILE": "none auto server desktop realtime",
-    "HOST_TYPE": "none auto baremetal qemu vmware hyperv virtualbox",
-    "PLATFORM_DRIVERS": "none auto",
-    "CPU_VENDOR_FILTER": "none auto amd intel",
-    "VIDEO_SUPPORT": "none auto amd intel nvidia nouveau ast mgag200",
-    "VALIDATION_MODE": "warn strict",
-    "PREEMPT_MODE": "auto none voluntary lazy full rt",
-    "TIMER_HZ": "auto 100 250 300 1000",
-    "NATIVE_CPU": "none auto on off",
-    "MGLRU_MODE": "auto on off",
-    "SCHED_CACHE_MODE": "auto on off",
-    "NUMA_BALANCING_MODE": "auto on off",
+    name: " ".join(value for value in get_args(hint) if value not in DETECTED)
+    for name, hint in get_type_hints(Options).items()
+    if get_origin(hint) is Literal
 }
 APPLICATIONS = [
     "desktop",
@@ -3201,6 +3188,11 @@ APPLICATIONS = [
     "rasdaemon",
 ]
 GUESTS = {"qemu", "vmware", "hyperv", "virtualbox"}
+CPU_VENDORS: dict[str, Literal["intel", "amd"]] = {
+    "GenuineIntel": "intel",
+    "AuthenticAMD": "amd",
+    "HygonGenuine": "amd",
+}
 YES = {"1", "true", "yes", "on", "enable", "enabled"}
 NO = {"0", "false", "no", "off", "disable", "disabled"}
 
@@ -3223,11 +3215,11 @@ def default_tree():
     return cwd
 
 
-def parse_arguments(argv):
-    options = dict(DEFAULTS, ALL_OPTIMIZATIONS=False)
+def parse_arguments(argv: list[str]) -> tuple[Options, set[str], Path, str]:
+    options: dict[str, Any] = dict(DEFAULTS, ALL_OPTIMIZATIONS=False)
     paths = {name: os.getenv(name) for name in ("KSRCDIR", "CONFIG_FILE")}
-    supplied = set()
-    positional = []
+    supplied: set[str] = set()
+    positional: list[str] = []
 
     def assign(name, value):
         if name == "ALL_OPTIMIZATIONS":
@@ -3265,9 +3257,10 @@ def parse_arguments(argv):
             if name == "NATIVER_ARCH":
                 name = "NATIVE_ARCH"
             if not eq:
-                value = "true" if DEFAULTS.get(name) is False else next(args, None)
-                if value is None:
+                following = "true" if DEFAULTS.get(name) is False else next(args, None)
+                if following is None:
                     raise ValueError(f"Missing value for --{flag}")
+                value = following
             if flag in ("kernel-srcdir", "config-file"):
                 paths["KSRCDIR" if flag == "kernel-srcdir" else "CONFIG_FILE"] = value
             else:
@@ -3281,10 +3274,10 @@ def parse_arguments(argv):
     positional += ["", ""]
     tree = Path(paths["KSRCDIR"] or positional[0] or default_tree()).resolve()
     config = paths["CONFIG_FILE"] or positional[1]
-    return SimpleNamespace(**options), supplied, tree, config
+    return Options(**options), supplied, tree, config
 
 
-def validate_options(o):
+def validate_options(o: Options) -> None:
     for name in (
         "CPU_VENDOR_FILTER",
         "VIDEO_SUPPORT",
@@ -3293,9 +3286,10 @@ def validate_options(o):
     ):
         if getattr(o, name).lower() in ("off", "0", ""):
             setattr(o, name, "none")
-    o.HOST_TYPE = {"kvm": "qemu", "native": "baremetal"}.get(o.HOST_TYPE.lower(), o.HOST_TYPE)
     for name, choices in CHOICES.items():
         value = getattr(o, name).lower()
+        if name == "HOST_TYPE":
+            value = {"kvm": "qemu", "native": "baremetal"}.get(value, value)
         if not value and name in (
             "HOST_TYPE",
             "PREEMPT_MODE",
@@ -3337,7 +3331,7 @@ def validate_options(o):
             raise ValueError(f"Invalid APPLICATIONS entry: {app}\nUse: {', '.join(APPLICATIONS)}")
     if apps.keys() & disabled and apps.keys() - disabled:
         raise ValueError("Invalid APPLICATIONS: cannot combine 'none' with app profiles")
-    o.APPLICATIONS = [a for a in apps if a not in disabled]
+    o.applications = [a for a in apps if a not in disabled]
     o.STRICT |= o.VALIDATION_MODE == "strict"
     for name in ("ZSWAP", "ZRAM"):
         compressor = getattr(o, name + "_COMPRESSOR")
@@ -3749,7 +3743,7 @@ DRIVER_PARENTS = {
 
 
 class KernelConfig:
-    def __init__(self, tree, original, options, supplied):
+    def __init__(self, tree: Path, original: Path, options: Options, supplied: set[str]) -> None:
         self.tree = tree
         self.original = original
         self.options = options
@@ -3757,21 +3751,21 @@ class KernelConfig:
         self.host = Host(os.getenv("KC_HOST_ROOT") or "/")
         self.arch = source_arch(os.getenv("ARCH") or platform.machine())
         self.native = not os.getenv("CROSS_COMPILE") and self.arch == source_arch(platform.machine())
-        self.types = {}
-        self.prompts = defaultdict(list)
-        self.depends = defaultdict(list)
-        self.selectors = defaultdict(list)
-        self.prune_groups = defaultdict(set)
+        self.types: dict[str, str] = {}
+        self.prompts: defaultdict[str, list[str]] = defaultdict(list)
+        self.depends: defaultdict[str, list[str]] = defaultdict(list)
+        self.selectors: defaultdict[str, list[str]] = defaultdict(list)
+        self.prune_groups: defaultdict[str, set[str]] = defaultdict(set)
         self.patterns = {name: rule for name, rule in PRUNE_PATTERNS.items() if getattr(options, "PRUNE_" + name)}
-        self.vendor_symbols = defaultdict(set)
-        self.defined = set()
-        self.requests = {}
-        self.issues = []
-        self.overrides = {}
-        self.required_initrd = []
-        self.evidence = None
-        self.module_map = None
-        self.ecc = None
+        self.vendor_symbols: defaultdict[str, set[str]] = defaultdict(set)
+        self.defined: set[str] = set()
+        self.requests: dict[str, str] = {}
+        self.issues: list[str] = []
+        self.overrides: dict[str, str] = {}
+        self.required_initrd: list[str] = []
+        self.evidence: dict[str, Any] | None = None
+        self.module_map: defaultdict[str, set[str]] | None = None
+        self.ecc: str | None = None
 
     def load_metadata(self):
         # Track definitions on all architectures for diagnostics, but only use
@@ -4208,20 +4202,20 @@ class KernelConfig:
                             ),
                         )
         self.balancing(o.NUMA_BALANCING)
-        mode = o.KMALLOC_PARTITION
-        if mode == "keep":
+        partition = o.KMALLOC_PARTITION
+        if partition == "keep":
             return
         if "KMALLOC_PARTITION_CACHES" in self.defined:
-            selected = "KMALLOC_PARTITION_" + mode.upper()
-            if mode == "off":
+            selected = "KMALLOC_PARTITION_" + partition.upper()
+            if partition == "off":
                 self.request("KMALLOC_PARTITION_CACHES", "n")
             elif self.require(selected):
                 self.request("KMALLOC_PARTITION_CACHES")
                 self.choice(selected, "KMALLOC_PARTITION_RANDOM KMALLOC_PARTITION_TYPED")
-        elif mode == "typed":
+        elif partition == "typed":
             self.issues.append("typed kmalloc partitioning is not supported by this kernel")
         else:
-            self.request("RANDOM_KMALLOC_CACHES", "y" if mode == "random" else "n")
+            self.request("RANDOM_KMALLOC_CACHES", "y" if partition == "random" else "n")
 
     def network_controls(self):
         tcp = self.options.TCP_CONGESTION
@@ -4797,13 +4791,13 @@ class KernelConfig:
         if name != "none":
             self.profile(name)
         if o.PREEMPTION == "keep" and o.PREEMPT_MODE != "auto":
-            mode = o.PREEMPT_MODE
-            selected = "PREEMPT" if mode == "full" else "PREEMPT_" + mode.upper()
+            model = o.PREEMPT_MODE
+            selected = "PREEMPT" if model == "full" else "PREEMPT_" + model.upper()
             if selected not in self.defined:
-                self.issues.append(f"PREEMPT_MODE={mode} requires unavailable CONFIG_{selected}")
+                self.issues.append(f"PREEMPT_MODE={model} requires unavailable CONFIG_{selected}")
             else:
-                self.preemption(mode)
-                self.set_value("PREEMPT_DYNAMIC", "y" if mode in ("full", "lazy") else "n")
+                self.preemption(model)
+                self.set_value("PREEMPT_DYNAMIC", "y" if model in ("full", "lazy") else "n")
         self.timer(o.TIMER_HZ, name)
         for setting, sym, skip in (
             ("SCHED_CACHE_MODE", "SCHED_CACHE", o.SCHED_CACHE != "none"),
@@ -4887,7 +4881,7 @@ class KernelConfig:
         )
 
     def auto_profile(self, explicit_guest):
-        apps = self.options.APPLICATIONS
+        apps = self.options.applications
         for profile, roles, label in (
             ("desktop", ("desktop", "multimedia"), "interactive"),
             (
@@ -5039,11 +5033,7 @@ class KernelConfig:
                 re.MULTILINE,
             )
         )
-        self.vendor = {
-            "GenuineIntel": "intel",
-            "AuthenticAMD": "amd",
-            "HygonGenuine": "amd",
-        }.get(self.cpu.get("vendor_id", ""), "unknown")
+        self.vendor: Literal["intel", "amd", "unknown"] = CPU_VENDORS.get(self.cpu.get("vendor_id", ""), "unknown")
         self.pci = []
         if (
             "auto"
@@ -5054,7 +5044,7 @@ class KernelConfig:
                 o.VIDEO_SUPPORT,
             )
             or o.NATIVE_ARCH
-            or "rasdaemon" in o.APPLICATIONS
+            or "rasdaemon" in o.applications
         ):
             for dev in h.children("sys/bus/pci/devices"):
                 ids = [
@@ -5706,8 +5696,8 @@ class KernelConfig:
         ):
             if flag:
                 self.disable(" ".join(self.unselected(names.split())))
-        if o.APPLICATIONS:
-            self.applications(o.APPLICATIONS)
+        if o.applications:
+            self.applications(o.applications)
         self.explicit_controls()
         self.extra_devices()
         self.apply_overrides()

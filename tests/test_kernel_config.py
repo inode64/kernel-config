@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """End-to-end regressions with isolated config/make tools; never probe real modules."""
 
 import gzip
@@ -152,6 +151,7 @@ class ScriptTests(unittest.TestCase):
             text=True,
             capture_output=True,
             timeout=30,
+            check=False,
         )
         self.assertFalse(list(self.tree.glob(".kernel-config.*")), result.stderr)
         self.assertFalse(list((self.root / "tmp").iterdir()), result.stderr)
@@ -3201,6 +3201,7 @@ config HID_LED
             ("processor : 0\nflags : aes\n\nprocessor : 1\n", "n"),
             ("processor : 0\nflags : aes\n\nprocessor : 1\nflags : aes cx16\n", "m"),
         )
+        env = self.make_host_root()
         for cpuinfo, expected in cases:
             with self.subTest(cpuinfo=cpuinfo):
                 env = self.make_host_root(cpuinfo=cpuinfo)
@@ -3301,6 +3302,7 @@ config HID_LED
             ((good,), "cx16", "intel_iommu=off", "n"),
             ((good,), "cx16", "pci=nomsi", "n"),
         )
+        env = self.make_host_root()
         for units, flags, cmdline, expected in cases:
             with self.subTest(units=units, flags=flags, cmdline=cmdline):
                 shutil.rmtree(self.root / "host", ignore_errors=True)

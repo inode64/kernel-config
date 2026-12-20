@@ -3,7 +3,6 @@
 import functools
 import os
 import unittest
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from script import SCRIPT, kernel_config
@@ -14,9 +13,7 @@ SNAPSHOTS = sorted(path for path in SCRIPT.parent.glob("linux-*") if (path / "Kc
 @functools.cache
 def metadata(snapshot, arch):
     """What the script learns from the Kconfig files alone, with every pruning group on."""
-    options = SimpleNamespace(
-        **kernel_config.DEFAULTS | {"PRUNE_" + name: True for name in kernel_config.PRUNE_PATTERNS}
-    )
+    options = kernel_config.Options(**{"PRUNE_" + name: True for name in kernel_config.PRUNE_PATTERNS})
     with patch.dict(os.environ, {"ARCH": arch}):
         config = kernel_config.KernelConfig(snapshot, snapshot / ".config", options, set())
     config.load_metadata()
