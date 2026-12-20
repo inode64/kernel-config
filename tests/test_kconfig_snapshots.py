@@ -1,72 +1,37 @@
 """Optional discovery regressions against local Kconfig reference snapshots."""
 
-import subprocess
+import functools
+import os
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from test_kernel_config import SCRIPT, shell_function
+from script import SCRIPT, kernel_config
 
 SNAPSHOTS = sorted(path for path in SCRIPT.parent.glob("linux-*") if (path / "Kconfig").is_file())
 
 
+@functools.cache
+def metadata(snapshot, arch):
+    """What the script learns from the Kconfig files alone, with every pruning group on."""
+    options = SimpleNamespace(
+        **kernel_config.DEFAULTS | {"PRUNE_" + name: True for name in kernel_config.PRUNE_PATTERNS}
+    )
+    with patch.dict(os.environ, {"ARCH": arch}):
+        config = kernel_config.KernelConfig(snapshot, snapshot / ".config", options, set())
+    config.load_metadata()
+    return config
+
+
 @unittest.skipUnless(SNAPSHOTS, "no local Kconfig snapshots")
 class SnapshotTests(unittest.TestCase):
-    functions: str
-
-    @classmethod
-    def setUpClass(cls):
-        names = [
-            "resolve_kconfig_srcarch",
-            "find_kconfig_files",
-            "discover_kconfig_symbols_by_pattern",
-            "discover_debug_trace_kconfig_symbols",
-            "discover_selftest_kconfig_symbols",
-            "discover_coverage_kconfig_symbols",
-            "discover_fault_injection_kconfig_symbols",
-            "discover_legacy_kconfig_symbols",
-            "discover_dangerous_kconfig_symbols",
-            "discover_hardening_kconfig_symbols",
-            "load_defined_symbols",
-        ]
-        cls.functions = "\n".join(shell_function(name) for name in names)
-
     def discover(self, snapshot, category, arch="x86"):
-        result = subprocess.run(
-            [
-                "bash",
-                "-c",
-                self.functions + '\nKSRCDIR="$1"\n' + f"discover_{category}_kconfig_symbols",
-                "_",
-                str(snapshot),
-            ],
-            env={"PATH": "/usr/bin:/bin", "ARCH": arch},
-            text=True,
-            capture_output=True,
-            timeout=30,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return set(result.stdout.splitlines())
+        return metadata(snapshot, arch).prune_groups[category.upper()]
 
     def test_control_symbol_inventory_across_reference_versions(self):
         for snapshot in SNAPSHOTS:
             with self.subTest(version=snapshot.name):
-                result = subprocess.run(
-                    [
-                        "bash",
-                        "-euo",
-                        "pipefail",
-                        "-c",
-                        self.functions
-                        + '\nKSRCDIR="$1"\ndeclare -A _DEFINED_SYMBOLS=()\n'
-                        + 'load_defined_symbols\nprintf "%s\\n" "${!_DEFINED_SYMBOLS[@]}"',
-                        "_",
-                        str(snapshot),
-                    ],
-                    text=True,
-                    capture_output=True,
-                    timeout=30,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                symbols = set(result.stdout.splitlines())
+                symbols = metadata(snapshot, "x86").defined
                 self.assertTrue(
                     {
                         "TRANSPARENT_HUGEPAGE_NEVER",

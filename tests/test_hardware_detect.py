@@ -1,12 +1,15 @@
 """Hardware discovery from isolated sysfs captures, without probing the host."""
 
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from hardware_detect import Host, discover, memory_ecc, serial_ports
+from script import kernel_config
+
+Host = kernel_config.Host
+discover = kernel_config.discover
+memory_ecc = kernel_config.memory_ecc
+serial_ports = kernel_config.serial_ports
 
 
 def serial_host(root):

@@ -1,17 +1,10 @@
 """Read-only audit regressions: evidence is never a removal decision."""
 
-import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
 
-SPEC = importlib.util.spec_from_file_location(
-    "kconfig_audit", Path(__file__).resolve().parents[1] / "lib/kconfig_audit.py"
-)
-if SPEC is None or SPEC.loader is None:
-    raise ImportError("cannot load lib/kconfig_audit.py")
-audit = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(audit)
+from script import kernel_config as audit
 
 
 class AuditTests(unittest.TestCase):

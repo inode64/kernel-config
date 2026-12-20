@@ -3,22 +3,13 @@
 import bz2
 import contextlib
 import gzip
-import importlib.util
 import io
-import json
 import lzma
-import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-HELPER = Path(__file__).resolve().parents[1] / "lib/initramfs_check.py"
-spec = importlib.util.spec_from_file_location("initramfs_check", HELPER)
-if spec is None or spec.loader is None:
-    raise ImportError(f"cannot load {HELPER}")
-check = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(check)
+from script import kernel_config as check
 
 
 def cpio_entry(name, payload=b""):
@@ -618,45 +609,24 @@ class RootCoverageTests(InspectorCase):
         self.assertEqual(check.describe_layers(stacked), "lvm vg-root on crypt cryptroot on md raid1, metadata 1.2")
         self.assertEqual(check.describe_layers([]), "plain partition")
 
-    def test_validate_exit_code_ignores_warnings(self):
+    def test_warnings_do_not_block_validation(self):
         self.fake_root_device("/dev/md127", self.MD_ROOT, other_md=("md1",))
         evidence = self.ugrd('modules = ["ugrd.fs.mdraid"]')
         self.assertEqual([i["status"] for i in evidence["issues"]], ["warning"])
-        kernel = self.write(
-            "kernel.config", "CONFIG_BLK_DEV_INITRD=y\nCONFIG_RD_XZ=y\nCONFIG_BLK_DEV_MD=y\nCONFIG_MD_RAID456=m\n"
-        )
-        run = subprocess.run(
-            [sys.executable, str(HELPER), "validate", "--kernel-config", str(kernel)],
-            input=json.dumps(evidence),
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertIn("Initramfs compression: compatible", run.stdout)
-        self.assertIn("warning: other md arrays present", run.stdout)
-        run = subprocess.run(
-            [sys.executable, str(HELPER), "requirements"], input=json.dumps(evidence), capture_output=True, text=True
-        )
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(run.stdout.split(), ["BLK_DEV_INITRD", "RD_XZ"])
-        kernel = self.write("kernel.config", "CONFIG_BLK_DEV_INITRD=y\nCONFIG_RD_XZ=y\nCONFIG_BLK_DEV_MD=y\n")
-        run = subprocess.run(
-            [sys.executable, str(HELPER), "validate", "--kernel-config", str(kernel)],
-            input=json.dumps(evidence),
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(run.returncode, 1)
-        self.assertIn("CONFIG_MD_RAID456", run.stdout)
+        self.assertEqual(check.blocking_issues(evidence["issues"]), [])
+        self.assertTrue(evidence["needs_initrd"])
+        self.assertEqual(evidence["required_formats"], ["xz"])
+        result = self.evaluate(evidence, BLK_DEV_MD="y", MD_RAID456="m")
+        self.assertEqual(result["status"], "compatible")
+        self.assertEqual(check.blocking_issues(result["issues"]), [])
+        self.assertTrue(any(i["message"].startswith("other md arrays present") for i in result["issues"]))
+        blocking = check.blocking_issues(self.evaluate(evidence, BLK_DEV_MD="y")["issues"])
+        self.assertIn("CONFIG_MD_RAID456", " ".join(i["message"] for i in blocking))
 
-    def test_discover_cli_accepts_host_root(self):
+    def test_discover_reads_the_generator_under_the_host_root(self):
         self.fake_root_device("/dev/md127", self.MD_ROOT)
         self.write("etc/kernel/install.conf", "initrd_generator=none\n")
-        run = subprocess.run(
-            [sys.executable, str(HELPER), "discover", "--host-root", str(self.root)], capture_output=True, text=True
-        )
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(json.loads(run.stdout)["generator"], "none")
+        self.assertEqual(check.Inspector(self.root).discover()["generator"], "none")
 
 
 if __name__ == "__main__":

@@ -4,8 +4,6 @@
 import gzip
 import lzma
 import os
-import re
-import runpy
 import shutil
 import subprocess
 import tempfile
@@ -14,19 +12,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from script import SCRIPT, kernel_config
 from test_hardware_detect import memory_table, serial_host
 from test_initramfs_check import cpio
-
-SCRIPT = Path(__file__).resolve().parents[1] / "kernel-config.sh"
-
-
-def shell_function(name):
-    """The source of a top-level function of kernel-config.sh, to run it on its own."""
-    match = re.search(r"^" + name + r"\(\) \{\n.*?^\}", SCRIPT.read_text(), re.M | re.S)
-    if match is None:
-        raise LookupError(f"{SCRIPT.name} does not define {name}()")
-    return match[0]
-
 
 CONFIG_TOOL = r"""#!/usr/bin/env python3
 import os
@@ -139,7 +127,7 @@ class ScriptTests(unittest.TestCase):
         self.write_tool(self.root / "bin/make", MAKE_TOOL)
         self.env = os.environ.copy()
         # Isolate tests from any tuning inherited from the developer's shell.
-        for name in re.findall(r"^init_tunable ([A-Z_]+) ", SCRIPT.read_text(), re.M):
+        for name in kernel_config.DEFAULTS:
             self.env.pop(name, None)
         for name in ("ALL_OPTIMIZATIONS", "KSRCDIR", "CONFIG_FILE", "KBUILD_OUTPUT", "KC_HOST_ROOT"):
             self.env.pop(name, None)
@@ -4727,14 +4715,6 @@ config HID_LED
         # Binary MOF is firmware metadata, not hardware.
         self.assert_symbol("WMI_BMOF", "n")
 
-
-class PythonScriptTests(ScriptTests):
-    def setUp(self):
-        super().setUp()
-        # Exercise the exact file copied to a target without the checkout or lib/.
-        self.script = self.root / "kernel-config.py"
-        shutil.copy2(SCRIPT.with_suffix(".py"), self.script)
-
     def test_cpu_model_name_does_not_replace_numeric_model(self):
         self.add_symbols("X86", "MODULES", "RAS", "EDAC", "X86_MCE", "X86_MCE_AMD")
         self.add_symbols("EDAC_DECODE_MCE", "EDAC_AMD64", kind="tristate")
@@ -4748,9 +4728,9 @@ class PythonScriptTests(ScriptTests):
         self.assert_symbol("EDAC_AMD64", "m")
 
 
-class PythonModuleRestorationTests(unittest.TestCase):
+class ModuleRestorationTests(unittest.TestCase):
     def setUp(self):
-        self.probe = runpy.run_path(str(SCRIPT.with_suffix(".py")))["probe_module"]
+        self.probe = kernel_config.probe_module
 
     def test_failed_module_listing_does_not_unload_anything(self):
         with (
@@ -4780,41 +4760,6 @@ class PythonModuleRestorationTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "could not restore"):
                             self.probe("candidate", ["initial"])
                 self.assertIn(["modprobe", "-r", "dep"], [call.args[0] for call in run.call_args_list])
-
-
-class ModuleRestorationTests(unittest.TestCase):
-    def test_failed_module_listing_does_not_unload_anything(self):
-        functions = "\n".join(
-            shell_function(name) for name in ["read_loaded_modules", "restore_loaded_modules_to_initial_state"]
-        )
-        shell = (
-            functions
-            + """
-capture_loaded_modules() { return 1; }
-modprobe() { echo UNEXPECTED_PROBE; }
-baseline=(initial_module)
-restore_loaded_modules_to_initial_state baseline
-"""
-        )
-        result = subprocess.run(["bash", "-c", shell], text=True, capture_output=True)
-        self.assertEqual(result.returncode, 1)
-        self.assertNotIn("UNEXPECTED_PROBE", result.stdout)
-
-    def test_failed_load_still_restores_dependencies(self):
-        function = shell_function("probe_unloaded_module_candidate")
-        for restore_status, expected in [(0, 0), (1, 2)]:
-            with self.subTest(restore_status=restore_status):
-                shell = (
-                    function
-                    + f"""
-modprobe() {{ return 1; }}
-restore_loaded_modules_to_initial_state() {{ echo RESTORED; return {restore_status}; }}
-probe_unloaded_module_candidate fake_module baseline
-"""
-                )
-                result = subprocess.run(["bash", "-c", shell], text=True, capture_output=True)
-                self.assertEqual(result.returncode, expected)
-                self.assertIn("RESTORED", result.stdout)
 
 
 if __name__ == "__main__":

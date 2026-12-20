@@ -5,7 +5,7 @@
 # hardening and unused-module probing; turn one off again with, for example,
 # --prune-compat32=false).
 # Defaults to a preview. Pass --dry-run=false to save to the specified config.
-# All trailing kernel-config.sh options override these defaults.
+# All trailing kernel-config.py options override these defaults.
 #
 # Left to the caller because they depend on the target: the firewall backend
 # (`firehol` or `firewalld`, plus `iptables-legacy` when Docker runs on
@@ -27,7 +27,7 @@
 set -Eeuo pipefail
 project_dir="$(dirname -- "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")")"
 
-exec "$project_dir/kernel-config.sh" \
+exec "$project_dir/kernel-config.py" \
     --dry-run --strict \
     --optimization-profile=server --all-optimizations \
     --host-type=baremetal --cpu-vendor-filter=auto \

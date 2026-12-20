@@ -15,9 +15,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from script import SCRIPT, kernel_config
 from test_hardware_detect import memory_table, serial_host
 from test_initramfs_check import cpio
-from test_kernel_config import SCRIPT
 
 
 @unittest.skipUnless(os.environ.get("KERNEL_TEST_SRCDIR"), "set KERNEL_TEST_SRCDIR for real Kconfig tests")
@@ -49,7 +49,7 @@ class KernelIntegrationTests(unittest.TestCase):
                 target.symlink_to(child, target_is_directory=child.is_dir())
         cls.config = cls.tree / ".config"
         cls.env = os.environ.copy()
-        for name in re.findall(r"^init_tunable ([A-Z_]+) ", SCRIPT.read_text(), re.M):
+        for name in kernel_config.DEFAULTS:
             cls.env.pop(name, None)
         for name in ("KBUILD_OUTPUT", "KSRCDIR", "CONFIG_FILE", "ALL_OPTIMIZATIONS"):
             cls.env.pop(name, None)
@@ -1671,10 +1671,6 @@ class KernelIntegrationTests(unittest.TestCase):
         after = self.config.read_bytes()
         self.assert_success(self.run_script(*args))
         self.assertEqual(self.config.read_bytes(), after)
-
-
-class PythonKernelIntegrationTests(KernelIntegrationTests):
-    script = SCRIPT.with_suffix(".py")
 
 
 if __name__ == "__main__":

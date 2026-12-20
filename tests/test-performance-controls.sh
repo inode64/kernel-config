@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-SCRIPT="$SCRIPT_DIR/kernel-config.sh"
+SCRIPT="$SCRIPT_DIR/kernel-config.py"
 export INITRAMFS_GENERATOR=none
 TEST_TMP="$(mktemp -d "${TMPDIR:-/tmp}/kernel-config-tests.XXXXXX")"
 
