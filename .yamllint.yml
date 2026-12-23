@@ -1,5 +1,8 @@
 extends: default
 
+# The linux-*/ snapshots and .venv hold YAML files that are not ours.
+ignore-from-file: .gitignore
+
 rules:
   document-start: disable
   line-length:

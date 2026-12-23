@@ -253,7 +253,7 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
     Memory error recovery: `MEMORY_FAILURE` (and `ACPI_APEI_MEMORY_FAILURE` with APEI), so an uncorrectable error in a user page, such as a VM's RAM, kills its owner instead of panicking the host; `RAS_CEC` also soft-offlines pages with repeated corrected errors when `DEBUG_FS` is enabled, which Kconfig requires (`--all-optimizations` prunes it; rasdaemon can do that offlining instead). Both follow the final state of APEI and `DEBUG_FS`, including what an application profile such as `rasdaemon` turns on.
     THP defaults to `madvise`: QEMU marks guest RAM with `MADV_HUGEPAGE`, so virtual machines keep huge pages, while databases that ask for THP off are not forced into them.
     Shared memory follows the same rule on Linux 6.19+ (`TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE`): the internal shmem mount behind memfd, System V and shared anonymous memory, where QEMU places guest RAM it shares with vhost-user backends such as virtiofsd, allocates huge pages only for mappings that ask with `MADV_HUGEPAGE`. Older kernels only have the `shmem_enabled` sysfs knob for this.
-    It disables `RCU_NOCB_CPU_DEFAULT_ALL`. Offloading callbacks on every CPU adds a kthread per CPU and increases `call_rcu()` overhead and context-switch rates (`kernel/rcu/Kconfig` says to leave it off when unsure). Fedora and RHEL build `RCU_NOCB_CPU` but leave this option off, so `rcu_nocbs=` and `nohz_full=` still choose the CPUs. The profile does not request `RCU_NOCB_CPU`: it depends on `RCU_EXPERT` or `NO_HZ_FULL`, and `NO_HZ_FULL` selects it. An existing `RCU_EXPERT` baseline keeps its own value. `profiles/server-kvm-host.sh` still disables `RCU_NOCB_CPU_DEFAULT_ALL` explicitly so a baseline from an older run, which enabled it, converges even when a trailing `--disable-symbols` replaces that list.
+    It disables `RCU_NOCB_CPU_DEFAULT_ALL`. Offloading callbacks on every CPU adds a kthread per CPU and increases `call_rcu()` overhead and context-switch rates (`kernel/rcu/Kconfig` says to leave it off when unsure). Fedora and RHEL build `RCU_NOCB_CPU` but leave this option off, so `rcu_nocbs=` and `nohz_full=` still choose the CPUs. The profile does not request `RCU_NOCB_CPU`: it depends on `RCU_EXPERT` or `NO_HZ_FULL`, and `NO_HZ_FULL` selects it. An existing `RCU_EXPERT` baseline keeps its own value. `profiles/server-kvm-host.py` still disables `RCU_NOCB_CPU_DEFAULT_ALL` explicitly so a baseline from an older run, which enabled it, converges even when a trailing `--disable-symbols` replaces that list.
 
   - `desktop`
     Prioritizes interactivity:
@@ -744,20 +744,24 @@ These options change kernel build configuration and defaults. They do not create
     notifications, FUSE portals, input/HID and DRM synchronization. This enables
     capabilities; scheduling policy is selected separately with
     `--optimization-profile=desktop`.
+
   - `multimedia`: ALSA/high-resolution timers, USB audio, UVC cameras and HID raw
     access for userspace controllers (PipeWire, OBS and Resolve workflows).
     Existing modular audio/camera drivers remain modular. GPU drivers, codecs,
     device permissions and userspace libraries are separate requirements.
+
   - `rocm`: AMDGPU/KFD and HMM shared virtual memory support, including device
     memory prerequisites. Existing `DRM_AMDGPU=m` is preserved. This does not
     certify a GPU/userspace combination or install ROCm. KFD belongs to amdgpu;
     an absent standalone KFD entry in `lsmod` does not indicate missing support.
+
   - `nebula`: userspace VPN support through TUN. Nebula 1.11 opens
     `/dev/net/tun` (multi-queue), manages its addresses and routes over
     rtnetlink in the main table and sets `SO_MARK` on its UDP socket; it needs
     no netfilter or policy-routing support and does not use the kernel
     WireGuard driver. An IPv6 overlay also needs `IPV6`. See the
     [Nebula TUN configuration](https://nebula.defined.net/docs/config/tun/).
+
   - `warp`: Cloudflare WARP client (`warp-svc`). Userspace WireGuard/MASQUE
     over TUN, the `inet cloudflare-warp` nftables table (including reject
     expressions) and fwmark policy routing for IPv4 and IPv6
@@ -765,6 +769,7 @@ These options change kernel build configuration and defaults. They do not create
     IPv6 fwmark rule unconditionally; without `IPV6_MULTIPLE_TABLES` the tunnel
     fails with "IPv6 fwmark rule install: Address family not supported by
     protocol (os error 97)". The kernel WireGuard driver is not required.
+
   - `python`: the options `dev-lang/python` checks (`CROSS_MEMORY_ATTACH`,
     `DNOTIFY`). Without `CROSS_MEMORY_ATTACH`, `process_vm_readv` and
     `process_vm_writev` return `ENOSYS`, and CPython 3.14+ remote debugging
@@ -863,7 +868,7 @@ APPLICATIONS="docker,firewalld,wireguard" ./kernel-config.py /usr/src/linux
 
 ### Reusable desktop example
 
-`profiles/desktop.sh` combines the desktop scheduling profile with the
+`profiles/desktop.py` combines the desktop scheduling profile with the
 `desktop,multimedia` application profiles. It defaults to a **strict dry run**,
 accepts the same arguments as `kernel-config.py`, and lets trailing options
 override its defaults. Hardware selection, CPU count, firmware, boot/storage
@@ -871,12 +876,12 @@ requirements and additional applications are left to the target configuration
 and the caller's explicit options.
 
 ```bash
-./profiles/desktop.sh /path/to/linux
+./profiles/desktop.py /path/to/linux
 # Add the application profiles needed by the target system:
-./profiles/desktop.sh /path/to/linux --applications=desktop,multimedia,qemu
+./profiles/desktop.py /path/to/linux --applications=desktop,multimedia,qemu
 # Save to a separate existing copy of the baseline for review:
 cp /path/to/linux/.config /tmp/desktop.config
-./profiles/desktop.sh /path/to/linux /tmp/desktop.config --dry-run=false
+./profiles/desktop.py /path/to/linux /tmp/desktop.config --dry-run=false
 ```
 
 Select `rocm` only for an AMD GPU compute workload, and select VPN, filesystem
@@ -892,7 +897,7 @@ must be validated on the resulting kernel.
 
 ### Reusable KVM server example
 
-`profiles/server-kvm-host.sh` combines the server scheduling profile with
+`profiles/server-kvm-host.py` combines the server scheduling profile with
 `--all-optimizations` (and therefore its full pruning set, see
 `ALL_OPTIMIZATIONS`), the `qemu,docker` application profiles, bare-metal host
 type and the hardware filters in `auto` mode. It also defaults to a **strict dry run** and accepts trailing
@@ -908,13 +913,13 @@ the offload on, converges to the same result. A trailing `--enable-symbols` or
 your own. The profile still turns the offload off if that entry is dropped.
 
 ```bash
-./profiles/server-kvm-host.sh /usr/src/linux
+./profiles/server-kvm-host.py /usr/src/linux
 # Add the firewall backend and file services; Docker on iptables-legacy also
 # needs iptables-legacy. Keep 32-bit binaries running:
-./profiles/server-kvm-host.sh /usr/src/linux \
+./profiles/server-kvm-host.py /usr/src/linux \
   --applications=qemu,docker,iptables-legacy,firewalld,nfs-server,nfs-client,cryptsetup \
   --prune-compat32=false --initrd-compression=auto
-./profiles/server-kvm-host.sh /usr/src/linux --dry-run=false
+./profiles/server-kvm-host.py /usr/src/linux --dry-run=false
 ```
 
 `--all-optimizations` switches the kernel image to zstd; with
@@ -1392,15 +1397,16 @@ download fails. Generated `linux-*` folders are already ignored by Git.
 
 The regression suite runs `kernel-config.py` on temporary kernel fixtures and substitutes `make`, `scripts/config`, and module probes. It never loads or unloads real modules.
 
+Only development needs [uv](https://docs.astral.sh/uv/): the scripts themselves use nothing but the Python standard library. `pyproject.toml` holds the tool versions and their settings, and `uv.lock` pins every dependency by hash; after changing a version, run `uv lock`.
+
 ```bash
-make tools   # once: installs the pinned analysis tools under bin/ (needs Go, Python and Node.js 22+)
+make tools   # optional: installs the pinned tools in .venv ahead of time; the other targets do it too
 make check   # the static checks, then the regression suite
 ```
 
-`make check-static` runs only the static checks: the layout of the shell and Python files (`shfmt`, `ruff format`), `bash -n`, `shellcheck`, `ruff check`, `mypy`, `actionlint`, `yamllint` and `markdownlint`. `make fmt` rewrites the shell and Python files in that layout. Each setting is one field of `Options` in `kernel-config.py`, whose type lists the values it accepts: `mypy` rejects a misspelt option or a comparison with a value the option cannot hold, and `tests/test_definitions.py` checks that `--help` names every setting and every accepted value. `make test` runs only the regression suite:
+`make check-static` runs only the static checks: the layout of the Python files (`ruff format`), `ruff check`, `mypy`, `actionlint`, `yamllint` and `rumdl` for Markdown. `make fmt` rewrites the Python files in that layout. Each setting is one field of `Options` in `kernel-config.py`, whose type lists the values it accepts: `mypy` rejects a misspelt option or a comparison with a value the option cannot hold, and `tests/test_definitions.py` checks that `--help` names every setting and every accepted value. `make test` runs only the regression suite, with `pytest` and one worker per CPU. The tests are plain `unittest` cases, so they also run without installing anything, one at a time:
 
 ```bash
-bash tests/test-performance-controls.sh
 python3 -m unittest discover -s tests -v
 ```
 
