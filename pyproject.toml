@@ -1,0 +1,115 @@
+[project]
+name = "kernel-config"
+# Never published nor installed: the scripts are copied to the target and run there.
+version = "0"
+description = "Prune and tune an existing Linux kernel .config and verify the result with olddefconfig"
+readme = "README.md"
+license-files = ["LICENSE"]
+# The oldest Python the scripts accept: ruff reports newer syntax as an error.
+requires-python = ">=3.11"
+# kernel-config.py runs on servers with nothing but the standard library.
+dependencies = []
+
+[dependency-groups]
+# Exact versions, so a new release never changes the result of a check by
+# itself; uv.lock adds their dependencies and the hashes.
+dev = [
+  "actionlint-py==1.7.12.25",
+  "mypy==2.4.1",
+  "pytest==9.2.0",
+  "pytest-xdist==3.9.0",
+  "ruff==0.17.7",
+  "rumdl==0.4.3",
+  "yamllint==1.38.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest]
+minversion = "9.0"
+testpaths = ["tests"]
+strict = true
+# A leaked file or process, or a deprecated call, fails the test that causes it.
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = [
+  "A",    # names that shadow a builtin
+  "B",    # likely bugs and design problems
+  "BLE",  # except clauses that swallow every exception
+  "C4",   # unnecessary collection construction
+  "DTZ",  # dates without a time zone
+  "E4",   # import errors
+  "E7",   # statement errors
+  "E9",   # runtime and syntax errors
+  "ERA",  # commented-out code
+  "EXE",  # shebang and executable bit that disagree
+  "F",    # Pyflakes
+  "I",    # import ordering
+  # Implicit string concatenation on one line or across a backslash: a missing
+  # comma in a list of symbols. ISC003, a style preference, is not selected.
+  "ISC001",
+  "ISC002",
+  "N80",  # PEP 8 names of classes, functions, arguments and variables
+  "PERF", # avoidable performance costs
+  "PGH",  # blanket noqa and type: ignore comments
+  "PIE",  # miscellaneous unnecessary code
+  "PLC",  # pylint conventions
+  "PLE",  # pylint errors
+  "PLW",  # pylint warnings, incl. subprocess.run without an explicit check
+  "RET",  # return statements that disagree or are superfluous
+  "RSE",  # needless parentheses on raise
+  "RUF",  # ruff's own correctness checks, incl. RUF100 stale-suppression
+  "S",    # bandit: security defects
+  "SIM",  # simplifiable control flow
+  "SLF",  # access to another object's private members
+  "T10",  # a debugger left in the code
+  "UP",   # modern Python idioms
+  "W",    # pycodestyle warnings: whitespace and invalid escapes
+]
+
+# Every entry is a measured false positive, not a defect being waved through.
+# Line length (E501) is left to the formatter: what it cannot wrap are the
+# help and diagnostic strings, which stay on one line to remain searchable.
+ignore = [
+  # S603 fires on every subprocess call regardless of how safe it is, and S607
+  # wants absolute executable paths. The scripts always pass an argv list and
+  # never shell=True (S602 stays on and still catches that), and they resolve
+  # make, modinfo and the initramfs tools through PATH deliberately, because
+  # their prefix differs between distributions.
+  "S603",
+  "S607",
+]
+
+[tool.ruff.lint.flake8-comprehensions]
+# The tests spell Kconfig symbol tables as dict(SYMBOL="y"), the same shape
+# as the assert_values(SYMBOL="y") calls beside them. C408 still reports the
+# empty dict(), list() and tuple() calls.
+allow-dict-calls-with-keyword-arguments = true
+
+[tool.mypy]
+files = ["kernel-config.py", "download-kconfig.py", "profiles", "tests"]
+# The oldest Python the scripts accept: newer standard library calls are errors.
+python_version = "3.11"
+# No function is annotated, and mypy skips the body of one that is not.
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+warn_unreachable = true
+# The options are Literal types (Options in kernel-config.py): comparing one
+# with a value it cannot hold, such as a misspelt choice, is reported.
+strict_equality = true
+extra_checks = true
+# possibly-undefined: a name bound only inside a loop or a branch and used after it.
+enable_error_code = ["possibly-undefined", "redundant-expr", "truthy-bool", "ignore-without-code"]
+
+[tool.rumdl]
+# README.md keeps each paragraph and each option on one line, however long.
+disable = ["MD013"]
+
+[tool.rumdl.MD029]
+style = "ordered"
