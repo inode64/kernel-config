@@ -9,6 +9,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from script import SCRIPT, kernel_config
@@ -18,6 +19,7 @@ from test_initramfs_check import cpio
 CONFIG_TOOL = r"""#!/usr/bin/env python3
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 # The first 6.12 releases only accept --file as the first argument.
 if sys.argv[1] != "--file":
@@ -41,6 +43,7 @@ p.write_text("\n".join(lines) + "\n")
 MAKE_TOOL = r"""#!/usr/bin/env python3
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 import signal
 with open(os.environ["MAKE_LOG"], "a") as log:
@@ -2025,6 +2028,27 @@ config HID_LED
                 self.assert_symbol("TCG_TPM2_HMAC", baseline)
                 self.assertNotIn("CONFIG_TCG_TPM2_HMAC", result.stdout)
 
+    def test_tpm_transport_of_a_built_in_driver(self):
+        # Without a module link, sysfs only has the name in the driver structure.
+        host = Path(self.make_host_root()["KC_HOST_ROOT"])
+        link = host / "sys/class/tpm/tpm0/device/driver"
+        link.parent.mkdir(parents=True)
+        config = SimpleNamespace(host=kernel_config.Host(host))
+        for driver, symbol in (
+            ("tpm_tis", "TCG_TIS"),
+            ("tpm_inf_pnp", "TCG_INFINEON"),
+            ("cr50_i2c", "TCG_TIS_I2C_CR50"),
+            ("st33zp24-i2c", "TCG_TIS_ST33ZP24_I2C"),
+            ("st33zp24-spi", "TCG_TIS_ST33ZP24_SPI"),
+            ("ftpm-tee", "TCG_FTPM_TEE"),
+            ("optee-ftpm", "TCG_FTPM_TEE"),
+            ("ffa-crb", "TCG_ARM_CRB_FFA"),
+        ):
+            with self.subTest(driver=driver):
+                link.unlink(missing_ok=True)
+                link.symlink_to(f"/sys/bus/platform/drivers/{driver}")
+                self.assertIn(symbol, kernel_config.KernelConfig.tpm_transports(config, ["tpm0"])[0])
+
     def test_tpm_auto_detects_specific_transport_without_forcing_vtpm_proxy(self):
         self.add_symbols(
             "TCG_TPM",
@@ -3759,6 +3783,27 @@ config HID_LED
         self.assert_success(self.run_script(*args))
         self.assertEqual(self.config.read_bytes(), before)
 
+    def test_initrd_support_auto_reads_the_boot_parameters(self):
+        env = self.make_host_root()
+        data = Path(env["KC_HOST_ROOT"]) / "sys/kernel/boot_params/data"
+        data.parent.mkdir(parents=True)
+        # Offsets of the low and high halves of ramdisk_image and ramdisk_size.
+        for fields, expected in (
+            ({0x218: 0x2000000, 0x21C: 5000}, "y"),
+            ({0x0C0: 1, 0x21C: 5000}, "y"),
+            ({0x218: 0x2000000, 0x0C4: 1}, "y"),
+            ({0x218: 0x2000000}, "n"),
+            ({}, "n"),
+        ):
+            with self.subTest(fields=fields):
+                content = bytearray(4096)
+                for offset, value in fields.items():
+                    content[offset : offset + 4] = value.to_bytes(4, "little")
+                data.write_bytes(content)
+                self.set_baseline_symbols(BLK_DEV_INITRD="y")
+                self.assert_success(self.run_script("--initrd-support=auto", env=env))
+                self.assert_symbol("BLK_DEV_INITRD", expected)
+
     def test_initrd_auto_reads_the_images_grub_loads(self):
         # GRUB passes the early microcode images to every kernel; without a
         # generator, auto takes the decoders from them.
@@ -4528,15 +4573,19 @@ config HID_LED
                 self.assert_success(self.run_script("--strict", "--platform-drivers=auto", env=env))
                 self.assert_symbol("EDAC_I10NM", "m")
         shutil.rmtree(self.root / "host", ignore_errors=True)
-        self.set_baseline_symbols(X86="y", X86_64="y", MODULES="y", IPMI_SSIF="n", IPMI_SI="n")
         env = self.make_host_root()
         entry = Path(env["KC_HOST_ROOT"]) / "sys/firmware/dmi/entries/38-0"
         entry.mkdir(parents=True)
         (entry / "raw").write_bytes(bytes((38, 16, 1, 0, 4)) + b"\0" * 11)
-        self.assert_success(self.run_script("--strict", "--platform-drivers=auto", env=env))
-        self.assert_symbol("I2C", "y")
-        self.assert_symbol("IPMI_SSIF", "m")
-        self.assert_symbol("IPMI_SI", "n")
+        # ipmi_si and ipmi_ssif both bind IPI0001, so the ACPI device does not name the transport.
+        for acpi in ((), ("IPI0001:00",)):
+            with self.subTest(acpi=acpi):
+                self.make_host_root(acpi=acpi)
+                self.set_baseline_symbols(X86="y", X86_64="y", MODULES="y", I2C="n", IPMI_SSIF="n", IPMI_SI="n")
+                self.assert_success(self.run_script("--strict", "--platform-drivers=auto", env=env))
+                self.assert_symbol("I2C", "y")
+                self.assert_symbol("IPMI_SSIF", "m")
+                self.assert_symbol("IPMI_SI", "n")
 
     def test_platform_drivers_intel_pkg_temp_thermal_flag_and_dependencies(self):
         self.add_symbols("X86", "X86_64", "MODULES", "HWMON", "THERMAL", "NET", "X86_THERMAL_VECTOR")

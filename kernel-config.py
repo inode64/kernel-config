@@ -1322,6 +1322,7 @@ SOURCE_SCAN_DIRS = {
         "drivers/i2c",
         "drivers/rtc",
         "drivers/misc/eeprom",
+        "drivers/nvmem",  # The I2C EEPROM drivers moved here in Linux 7.3.
         "drivers/char/tpm",
         "drivers/input",
     ),
@@ -1407,7 +1408,7 @@ class SourceResolver:
             ident = modalias[4:]
             if not I2C_NAME.fullmatch(ident):
                 return []
-            pattern = re.compile(rf'\{{\s*"{re.escape(ident)}"\s*,')
+            pattern = re.compile(rf'\{{\s*(?:\.name\s*=\s*)?"{re.escape(ident)}"\s*[,}}]')
             modules = set()
             for cfile, text in self._iter_c_files(SOURCE_SCAN_DIRS["i2c"]):
                 if "i2c_device_id" in text and "MODULE_DEVICE_TABLE" in text and pattern.search(text):
@@ -1454,8 +1455,9 @@ class SourceResolver:
         )
         if not table:
             return ""
+        # .ident is a label for the log messages; dmi_check_system does not compare it.
         body = re.sub(
-            r"/\*.*?\*/|//[^\n]*|^\s*#[^\n]*",
+            r"/\*.*?\*/|//[^\n]*|^\s*#[^\n]*|\.ident\s*=\s*\"[^\"]*\"",
             "",
             table.group(1),
             flags=re.DOTALL | re.MULTILINE,
@@ -1522,7 +1524,7 @@ class SourceResolver:
             )
             if not match:
                 continue
-            head = match.group(1).split("\nhelp", 1)[0]
+            head = re.split(r"\n\s*help\b", match.group(1), maxsplit=1)[0]
             depends = "\n".join(line for line in head.splitlines() if re.match(r"\s*(depends on|select)\b", line))
             if re.search(r"\bDEBUG_FS\b", depends):
                 return "debug-only"
@@ -1589,7 +1591,7 @@ class SourceResolver:
                 if not root.is_dir():
                     continue
                 for cfile in root.rglob("*.c"):
-                    if cfile.name.endswith(".mod.c") or "tests" in cfile.parts:
+                    if cfile.name.endswith(".mod.c") or "tests" in cfile.relative_to(root).parts:
                         continue
                     try:
                         text = cfile.read_text(errors="replace")
@@ -4915,8 +4917,11 @@ class KernelConfig:
         try:
             data = self.host.path("sys/kernel/boot_params/data").read_bytes()
             if len(data) >= 0x220:
-                # hdr.ramdisk_image and hdr.ramdisk_size (Documentation/arch/x86/boot.rst).
-                return "on" if any(data[0x218:0x21C]) and any(data[0x21C:0x220]) else "off"
+                # hdr.ramdisk_image and hdr.ramdisk_size, and the ext_* fields with their
+                # high 32 bits (Documentation/arch/x86/zero-page.rst).
+                image = data[0x218:0x21C] + data[0x0C0:0x0C4]
+                size = data[0x21C:0x220] + data[0x0C4:0x0C8]
+                return "on" if any(image) and any(size) else "off"
         except OSError:
             pass
         return "on" if re.search(r"(?:^|\s)initrd=", self.host.read("proc/cmdline")) else "unknown"
@@ -5128,32 +5133,37 @@ class KernelConfig:
 
     def tpm_transports(self, devices):
         h = self.host
+        # Module names, and the driver names that differ from them: a built-in driver
+        # may have no module link.
         drivers = {
             "tpm_crb": "TCG_CRB",
             "tpm_crb_acpi": "TCG_CRB",
             "tpm_crb_ffa": "TCG_CRB TCG_ARM_CRB_FFA",
+            "ffa_crb": "TCG_CRB TCG_ARM_CRB_FFA",
             "tpm_tis": "TCG_TIS_CORE TCG_TIS",
-            "tpm_tis_acpi": "TCG_TIS_CORE TCG_TIS",
-            "tpm_tis_pnp": "TCG_TIS_CORE TCG_TIS",
             "tpm_tis_spi": "SPI TCG_TIS_CORE TCG_TIS_SPI",
             "tpm_tis_i2c": "I2C TCG_TIS_CORE TCG_TIS_I2C",
             "tpm_tis_i2c_cr50": "I2C TCG_TIS_I2C_CR50",
-            "tcg_tis_i2c_cr50": "I2C TCG_TIS_I2C_CR50",
+            "cr50_i2c": "I2C TCG_TIS_I2C_CR50",
             "tpm_i2c_atmel": "I2C TCG_TIS_I2C_ATMEL",
-            "tpm_tis_i2c_atmel": "I2C TCG_TIS_I2C_ATMEL",
             "tpm_i2c_infineon": "I2C TCG_TIS_I2C_INFINEON",
             "tpm_i2c_nuvoton": "I2C TCG_TIS_I2C_NUVOTON",
             "tpm_st33zp24_i2c": "I2C TCG_TIS_ST33ZP24 TCG_TIS_ST33ZP24_I2C",
+            "st33zp24_i2c": "I2C TCG_TIS_ST33ZP24 TCG_TIS_ST33ZP24_I2C",
             "tpm_st33zp24_spi": "SPI TCG_TIS_ST33ZP24 TCG_TIS_ST33ZP24_SPI",
+            "st33zp24_spi": "SPI TCG_TIS_ST33ZP24 TCG_TIS_ST33ZP24_SPI",
             "tpm_tis_synquacer": "TCG_TIS_CORE TCG_TIS_SYNQUACER",
             "tpm_nsc": "TCG_NSC",
             "tpm_atmel": "TCG_ATMEL",
             "tpm_infineon": "TCG_INFINEON",
+            "tpm_inf_pnp": "TCG_INFINEON",
             "tpm_ibmvtpm": "TCG_IBMVTPM",
             "tpm_loongson": "TCG_LOONGSON",
             "xen_tpmfront": "TCG_XEN",
             "tpm_vtpm_proxy": "TCG_VTPM_PROXY",
             "tpm_ftpm_tee": "TCG_FTPM_TEE",
+            "ftpm_tee": "TCG_FTPM_TEE",
+            "optee_ftpm": "TCG_FTPM_TEE",
             "tpm_svsm": "TCG_SVSM",
         }
         transports = set()
@@ -5339,21 +5349,23 @@ class KernelConfig:
 
         reason = acpi("IPI0001")
         power = acpi("ACPI000D")
+        # Both ipmi_si and ipmi_ssif bind IPI0001: only SMBIOS tells the transport.
         ssif = False
-        if not reason:
-            entries = [e for e in h.children("sys/firmware/dmi/entries") if e.startswith(f"{SMBIOS_IPMI}-")]
-            if entries:
-                for entry in entries:
-                    try:
-                        data = h.path(f"sys/firmware/dmi/entries/{entry}/raw").read_bytes()
-                    except OSError:
-                        continue
-                    if len(data) > 4:
-                        ssif = data[4] == IPMI_INTERFACE_SSIF
-                        break
-                reason = "DMI type 38 (IPMI SSIF device)" if ssif else "DMI type 38 (IPMI device)"
-            elif power:
-                reason = f"{power} (ACPI power meter _PMM uses an IPMI OperationRegion)"
+        entries = [e for e in h.children("sys/firmware/dmi/entries") if e.startswith(f"{SMBIOS_IPMI}-")]
+        for entry in entries:
+            try:
+                data = h.path(f"sys/firmware/dmi/entries/{entry}/raw").read_bytes()
+            except OSError:
+                continue
+            if len(data) > 4:
+                ssif = data[4] == IPMI_INTERFACE_SSIF
+                break
+        if ssif:
+            reason = "DMI type 38 (IPMI SSIF device)"
+        elif not reason and entries:
+            reason = "DMI type 38 (IPMI device)"
+        elif not reason and power:
+            reason = f"{power} (ACPI power meter _PMM uses an IPMI OperationRegion)"
         if reason:
             add("IPMI_HANDLER IPMI_DEVICE_INTERFACE ACPI_IPMI", reason, "IPMI_HANDLER")
             add("IPMI_SSIF" if ssif else "IPMI_SI", reason, "I2C" if ssif else "")

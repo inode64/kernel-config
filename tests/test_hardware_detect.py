@@ -764,7 +764,16 @@ class HardwareTests(unittest.TestCase):
         self.assertNotIn(("module", "asus_wmi_sensors"), facts)
         self.assertEqual(len(notices), 1)
 
-        for board in ("PRIME X399-A", "ROG ZENITH EXTREME"):
+        # The .ident of an entry is a label for people, not something to match.
+        source = hwmon / "asus_wmi_sensors.c"
+        source.write_text(
+            source.read_text().replace(
+                "\t{}\n};\nstatic int",
+                '\t{ .ident = "Prime Z690", .matches = { DMI_MATCH(DMI_BOARD_NAME, "PRIME Z690-P") } },\n'
+                "\t{}\n};\nstatic int",
+            )
+        )
+        for board in ("PRIME X399-A", "ROG ZENITH EXTREME", "PRIME Z690-P"):
             with self.subTest(board=board):
                 self.write("sys/class/dmi/id/board_name", board + "\n")
                 facts, notices = discovered()
@@ -775,6 +784,59 @@ class HardwareTests(unittest.TestCase):
             (self.root / "sys/class/dmi/id" / field).unlink()
         facts, notices = discovered()
         self.assertIn(("module", "asus_wmi_sensors"), facts)
+
+    def test_i2c_tables_match_in_every_initializer_style(self):
+        hwmon = self.srcdir / "drivers/hwmon"
+        hwmon.mkdir(parents=True)
+        entries = {
+            "lm75": '{ "lm75", 0 }',
+            "max1619": '{ "max1619" }',
+            "ina238": '{ .name = "ina238", .driver_data = ina238 }',
+        }
+        (hwmon / "Makefile").write_text("".join(f"obj-$(CONFIG_{name.upper()}) += {name}.o\n" for name in entries))
+        for name, entry in entries.items():
+            (hwmon / f"{name}.c").write_text(
+                f"static const struct i2c_device_id ids[] = {{ {entry}, {{ }} }};\nMODULE_DEVICE_TABLE(i2c, ids);\n"
+            )
+        # at24 and ee1004 moved out of drivers/misc/eeprom in Linux 7.3.
+        nvmem = self.srcdir / "drivers/nvmem"
+        nvmem.mkdir(parents=True)
+        (nvmem / "Makefile").write_text("obj-$(CONFIG_EEPROM_EE1004) += ee1004.o\n")
+        (nvmem / "ee1004.c").write_text(
+            'static const struct i2c_device_id ids[] = { { .name = "ee1004" }, { } };\nMODULE_DEVICE_TABLE(i2c, ids);\n'
+        )
+        resolver = kernel_config.SourceResolver(self.srcdir)
+        for name in [*entries, "ee1004"]:
+            with self.subTest(name=name):
+                self.assertEqual(resolver.match_modalias(f"i2c:{name}"), [name])
+
+    def test_bus_ids_are_found_in_a_tree_below_a_tests_directory(self):
+        tree = self.root / "tests/linux"
+        for directory in ("drivers/net", "drivers/net/tests"):
+            (tree / directory).mkdir(parents=True)
+            (tree / directory / "Makefile").write_text("obj-$(CONFIG_CARD) += card.o\n")
+        table = "static const struct pci_device_id ids[] = { { PCI_DEVICE(0x1234, 0x%s) }, { } };\n"
+        (tree / "drivers/net/card.c").write_text(table % "5678")
+        (tree / "drivers/net/tests/card.c").write_text(table % "9abc")
+        driver, only_test = "pci:v00001234d00005678sv0", "pci:v00001234d00009ABCsv0"
+        self.assertEqual(
+            kernel_config.SourceResolver(tree).match_bus_ids([driver, only_test]),
+            {driver: ("matched", ["card"]), only_test: ("unsupported", [])},
+        )
+
+    def test_help_text_does_not_block_a_platform_driver(self):
+        source = self.srcdir / "drivers/platform/card.c"
+        source.parent.mkdir(parents=True)
+        source.with_name("Makefile").write_text("obj-$(CONFIG_CARD) += card.o\n")
+        kconfig = source.with_name("Kconfig")
+        resolver = kernel_config.SourceResolver(self.srcdir)
+        for depends, expected in (("ACPI", ""), ("ACPI && DEBUG_FS", "debug-only")):
+            with self.subTest(depends=depends):
+                kconfig.write_text(
+                    f'config CARD\n\ttristate "card"\n\tdepends on {depends}\n'
+                    "\thelp\n\t  Its registers can be seen if you\n\t  select DEBUG_FS as well.\n"
+                )
+                self.assertEqual(resolver.autoload_block(source, "card"), expected)
 
     def test_acpi_gpio_controllers_need_a_firmware_connection(self):
         pinctrl = self.srcdir / "drivers/pinctrl"
