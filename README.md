@@ -1425,13 +1425,13 @@ make check   # the static checks, then the regression suite
 python3 -m unittest discover -s tests -v
 ```
 
-Optional integration tests run the real `olddefconfig` target from a complete kernel tree with a baseline `.config`:
+Optional integration tests run the real `olddefconfig` target from a complete kernel tree with a baseline `.config`. They accept any supported version, 6.12 or newer, with an x86_64 baseline from `make x86_64_defconfig` or from a distribution; tests about symbols that the version does not define are skipped:
 
 ```bash
 KERNEL_TEST_SRCDIR=/path/to/linux python3 -m unittest discover -s tests -v
 ```
 
-The integration tests copy configuration/build tooling and generated includes into a temporary tree, link the other source paths, and verify that the supplied source `.config` is unchanged. On a Linux 7.2 or newer tree they exercise preemption/RT, tick choices, THP, LRU, zswap/zram, NUMA migration, kmalloc partitioning, BBR, io_uring, runtime verification, `SCHED_CACHE`, and initrd decoding. They also check strict rejection, dry-run, idempotence, module/NFS risk controls, the NFS server profile, deprecated aliases, quoted Netfilter prompts and EXPERT-gated pruning. Reference-only Kconfig snapshots do not replace these integration tests.
+The integration tests copy configuration/build tooling and generated includes into a temporary tree, link the other source paths, and verify that the supplied source `.config` is unchanged. They exercise preemption/RT, tick choices, THP, LRU, zswap/zram, NUMA migration, kmalloc partitioning, BBR, io_uring, runtime verification, `SCHED_CACHE`, and initrd decoding. They also check strict rejection, dry-run, idempotence, module/NFS risk controls, the NFS server profile, deprecated aliases, quoted Netfilter prompts and EXPERT-gated pruning. Reference-only Kconfig snapshots do not replace these integration tests.
 
 Host detection tests build a synthetic `/sys` and `/proc` under `KC_HOST_ROOT` (UEFI, DMA engines, NUMA nodes, IOMMU units and ACPI tables, ACPI/DMI/PCI platform-driver evidence). Compression tests use isolated builder metadata and synthetic CPIO streams, including concatenation, early microcode, CRC64 rejection, truncated streams, absent dependencies, ambiguous generators, strict rollback, and decoder removal after explicit overrides. Ordinary script tests disable host producer detection; real-host inspection is a separate read-only check. Scheduler tests cover UCLAMP/autogroup overrides and the desktop THP policy. These options enable capabilities for a future kernel; performance benefits depend on workload and policies and require measurements after booting that kernel.
 

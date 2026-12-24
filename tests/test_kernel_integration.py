@@ -30,11 +30,17 @@ class KernelIntegrationTests(unittest.TestCase):
     tree: Path
     config: Path
     env: dict[str, str]
+    symbols: set[str]
 
     @classmethod
     def setUpClass(cls):
         cls.source = Path(os.environ["KERNEL_TEST_SRCDIR"]).resolve()
         cls.original = (cls.source / ".config").read_bytes()
+        cls.symbols = {
+            symbol
+            for path in kernel_config.kconfig_files(cls.source, "x86")
+            for symbol in re.findall(r"^\s*(?:menu)?config\s+(\w+)", path.read_text(errors="replace"), re.M)
+        }
         cls.temp = tempfile.TemporaryDirectory(prefix="kernel-config-integration-")
         cls.addClassCleanup(cls.temp.cleanup)
         cls.tree = Path(cls.temp.name) / "linux"
@@ -57,6 +63,21 @@ class KernelIntegrationTests(unittest.TestCase):
 
     def setUp(self):
         self.config.write_bytes(self.original)
+
+    def need(self, *symbols):
+        """Skip a test about symbols that this kernel version does not define."""
+        missing = [symbol for symbol in symbols if symbol not in self.symbols]
+        if missing:
+            self.skipTest("not defined in this tree: " + " ".join(missing))
+
+    def known(self, **values):
+        """The values of the symbols that this kernel version defines."""
+        return {symbol: value for symbol, value in values.items() if symbol in self.symbols}
+
+    def preempt_with_rt(self):
+        """Linux 6.12 has PREEMPT_RT in the choice of models; since 6.13 it goes together with PREEMPT."""
+        choice = (self.source / "kernel/Kconfig.preempt").read_text().partition("endchoice")[0]
+        return "n" if "config PREEMPT_RT\n" in choice else "y"
 
     def use_native_host(self):
         host = Path(tempfile.mkdtemp(prefix="native-host-", dir=self.temp.name))
@@ -100,22 +121,9 @@ class KernelIntegrationTests(unittest.TestCase):
         for symbol, value in values.items():
             self.assertEqual(config.get(symbol, "n"), value, symbol)
 
-    def prepare_baseline(self, **values):
-        for symbol, value in values.items():
-            subprocess.run(
-                [
-                    str(self.tree / "scripts/config"),
-                    "--file",
-                    str(self.config),
-                    "--enable" if value == "y" else "--module" if value == "m" else "--disable",
-                    symbol,
-                ],
-                check=True,
-                env=self.env,
-                capture_output=True,
-            )
+    def make(self, target):
         result = subprocess.run(
-            ["make", "-C", str(self.tree), "olddefconfig"],
+            ["make", "-C", str(self.tree), target],
             env=self.env,
             capture_output=True,
             text=True,
@@ -123,6 +131,20 @@ class KernelIntegrationTests(unittest.TestCase):
             check=False,
         )
         self.assert_success(result)
+
+    def prepare_baseline(self, *, modular=False, **values):
+        """Apply values to the baseline. `modular` first turns its built-in drivers, which may select others, into modules."""
+        if modular:
+            self.make("yes2modconfig")
+        actions = {"y": "--enable", "m": "--module"}
+        changes = [word for symbol, value in values.items() for word in (actions.get(value, "--disable"), symbol)]
+        subprocess.run(
+            [str(self.tree / "scripts/config"), "--file", str(self.config), *changes],
+            check=True,
+            env=self.env,
+            capture_output=True,
+        )
+        self.make("olddefconfig")
         self.assert_values(**values)
 
     def test_real_auto_guest_profile_matches_manual_server_profile(self):
@@ -153,6 +175,7 @@ class KernelIntegrationTests(unittest.TestCase):
             EDAC_AMD64="m",
             AMD_ATL="m",
             MEMORY_FAILURE="y",
+            MEMORY_HOTPLUG="y",
         )
         self.assert_success(self.run_script("--strict", "--native-arch", "--applications=rasdaemon"))
         self.assert_values(
@@ -212,9 +235,10 @@ class KernelIntegrationTests(unittest.TestCase):
             self.assert_values(**baseline)
 
     def test_real_extended_controls_and_idempotence(self):
+        model = "lazy" if "PREEMPT_LAZY" in self.symbols else "full"
         args = (
             "--strict",
-            "--preemption=lazy",
+            f"--preemption={model}",
             "--preempt-dynamic=on",
             "--tick-mode=full",
             "--thp=madvise",
@@ -231,8 +255,8 @@ class KernelIntegrationTests(unittest.TestCase):
         )
         self.assert_success(self.run_script(*args))
         self.assert_values(
-            PREEMPT_LAZY="y",
-            PREEMPT="n",
+            PREEMPT_LAZY="y" if model == "lazy" else "n",
+            PREEMPT="y" if model == "full" else "n",
             PREEMPT_RT="n",
             PREEMPT_DYNAMIC="y",
             NO_HZ_FULL="y",
@@ -249,11 +273,8 @@ class KernelIntegrationTests(unittest.TestCase):
             ZRAM_BACKEND_LZ4="y",
             ZRAM_DEF_COMP='"lz4"',
             NUMA="y",
-            NUMA_MIGRATION="y",
             NUMA_BALANCING="y",
             NUMA_BALANCING_DEFAULT_ENABLED="y",
-            KMALLOC_PARTITION_CACHES="y",
-            KMALLOC_PARTITION_RANDOM="y",
             TCP_CONG_BBR="y",
             DEFAULT_TCP_CONG='"bbr"',
             NET_SCH_FQ="y",
@@ -261,6 +282,7 @@ class KernelIntegrationTests(unittest.TestCase):
             DEFAULT_FQ="y",
             DEFAULT_NET_SCH='"fq"',
             IO_URING="y",
+            **self.known(NUMA_MIGRATION="y", KMALLOC_PARTITION_CACHES="y", KMALLOC_PARTITION_RANDOM="y"),
         )
         self.assert_repeat_changes_nothing(*args)
 
@@ -298,7 +320,7 @@ class KernelIntegrationTests(unittest.TestCase):
         )
         self.assert_values(
             PREEMPT_RT="y",
-            PREEMPT="y",
+            PREEMPT=self.preempt_with_rt(),
             PREEMPT_LAZY="n",
             PREEMPT_DYNAMIC="n",
             NO_HZ_IDLE="y",
@@ -325,7 +347,7 @@ class KernelIntegrationTests(unittest.TestCase):
                     EXPERT=expert,
                     RCU_EXPERT="n",
                     PREEMPT_RT=rt,
-                    PREEMPT="y",
+                    PREEMPT=self.preempt_with_rt() if rt == "y" else "y",
                     RCU_BOOST=rt,
                     RCU_NOCB_CPU=offload,
                     RCU_NOCB_CPU_CB_BOOST=rt,
@@ -337,7 +359,15 @@ class KernelIntegrationTests(unittest.TestCase):
             with self.subTest(override=override):
                 self.config.write_bytes(self.original)
                 # Expose the prompt so the protected n is present in the baseline.
-                self.prepare_baseline(EXPERT="y", RCU_EXPERT="y", PREEMPT="y", PREEMPT_RT="n", RCU_BOOST="n")
+                self.prepare_baseline(
+                    EXPERT="y",
+                    RCU_EXPERT="y",
+                    PREEMPT_LAZY="n",
+                    PREEMPT_VOLUNTARY="n",
+                    PREEMPT="y",
+                    PREEMPT_RT="n",
+                    RCU_BOOST="n",
+                )
                 self.assert_success(self.run_script("--strict", "--optimization-profile=realtime", override))
                 self.assert_values(PREEMPT_RT="y", RCU_BOOST="n", RCU_NOCB_CPU="y", RCU_NOCB_CPU_CB_BOOST="n")
 
@@ -349,7 +379,16 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), before)
 
     def test_real_desktop_applications_keep_gpu_and_hotplug_modules(self):
-        self.prepare_baseline(DRM="y", DRM_AMDGPU="m", FUSE_FS="m", SND_USB_AUDIO="m", USB_VIDEO_CLASS="m")
+        self.prepare_baseline(
+            DRM="y",
+            DRM_AMDGPU="m",
+            FUSE_FS="m",
+            SND_USB_AUDIO="m",
+            MEDIA_SUPPORT="y",
+            MEDIA_USB_SUPPORT="y",
+            MEDIA_CAMERA_SUPPORT="y",
+            USB_VIDEO_CLASS="m",
+        )
         args = ("--strict", "--video-support=amd", "--applications=desktop,multimedia,rocm,nebula,warp")
         self.assert_success(self.run_script(*args))
         self.assert_values(
@@ -400,10 +439,14 @@ class KernelIntegrationTests(unittest.TestCase):
 
     def test_real_amd_host_with_qemu_and_nftables(self):
         self.prepare_baseline(
+            modular=True,
             KVM="m",
             KVM_AMD="m",
+            NETFILTER_ADVANCED="y",
             NF_TABLES="m",
+            NF_TABLES_IPV4="y",
             NFT_NAT="m",
+            VSOCKETS="y",
             VHOST_NET="m",
             VHOST_VSOCK="n",
             VHOST_SCSI="n",
@@ -477,9 +520,10 @@ class KernelIntegrationTests(unittest.TestCase):
             self.assertIn(config.get(symbol, "n"), ("y", "m"), symbol)
 
     def test_real_firehol_extensions_follow_a_modular_xtables(self):
-        if "config NETFILTER_XTABLES_LEGACY" not in (self.tree / "net/netfilter/Kconfig").read_text():
-            self.skipTest("requires a 6.17+ tree with NETFILTER_XTABLES_LEGACY")
+        self.need("NETFILTER_XTABLES_LEGACY")
         self.prepare_baseline(
+            modular=True,
+            BRIDGE="m",
             NETFILTER_XTABLES="m",
             NETFILTER_XTABLES_LEGACY="n",
             NFT_COMPAT="n",
@@ -501,7 +545,7 @@ class KernelIntegrationTests(unittest.TestCase):
     def test_real_bridge_filters_follow_a_modular_bridge(self):
         # BRIDGE=m limits these tristates to m, which serves a profile as well as y.
         filters = {"BRIDGE_NETFILTER": "n", "NF_TABLES_BRIDGE": "n", "NF_CONNTRACK_BRIDGE": "n"}
-        self.prepare_baseline(BRIDGE="m", NETFILTER_ADVANCED="y", **filters)
+        self.prepare_baseline(modular=True, BRIDGE="m", NETFILTER_ADVANCED="y", **filters)
         self.assert_success(self.run_script("--strict", "--applications=docker,firewalld"))
         self.assert_values(BRIDGE="m", BRIDGE_NETFILTER="m", NF_TABLES_BRIDGE="m", NF_CONNTRACK_BRIDGE="m")
         # An explicit request still needs the exact value.
@@ -554,8 +598,7 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_values(OPENVSWITCH="m", MPLS="y", TIPC="n")
 
     def test_real_docker_with_legacy_gated_iptables(self):
-        if "config NETFILTER_XTABLES_LEGACY" not in (self.tree / "net/netfilter/Kconfig").read_text():
-            self.skipTest("requires a 6.17+ tree with NETFILTER_XTABLES_LEGACY")
+        self.need("NETFILTER_XTABLES_LEGACY")
         self.prepare_baseline(
             NETFILTER_XTABLES_LEGACY="y", IP_NF_IPTABLES_LEGACY="m", IP_NF_NAT="m", IP_NF_RAW="m", NFT_COMPAT="n"
         )
@@ -586,6 +629,7 @@ class KernelIntegrationTests(unittest.TestCase):
             with self.subTest(profile=profile):
                 self.config.write_bytes(self.original)
                 self.prepare_baseline(
+                    modular=True,
                     NETFILTER_XTABLES="m",
                     NETFILTER_XT_TARGET_MASQUERADE="n",
                     NETFILTER_XT_TARGET_HL="n",
@@ -614,7 +658,7 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_values(FW_LOADER_COMPRESS="y", FW_LOADER_COMPRESS_XZ="y", FW_LOADER_COMPRESS_ZSTD="y")
 
     def test_real_server_profile_enables_memory_error_recovery(self):
-        self.prepare_baseline(MEMORY_FAILURE="n", DEBUG_FS="y")
+        self.prepare_baseline(MEMORY_FAILURE="n", DEBUG_FS="y", ACPI_APEI="y", ACPI_APEI_GHES="y")
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         self.assert_values(MEMORY_FAILURE="y", ACPI_APEI_MEMORY_FAILURE="y", RAS_CEC="y")
         # --all-optimizations prunes DEBUG_FS, so RAS_CEC goes but recovery stays.
@@ -624,6 +668,7 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_values(MEMORY_FAILURE="y", ACPI_APEI_MEMORY_FAILURE="y", RAS_CEC="n", DEBUG_FS="n")
 
     def test_real_server_profile_disables_no_page_mapcount(self):
+        self.need("NO_PAGE_MAPCOUNT")
         self.prepare_baseline(TRANSPARENT_HUGEPAGE="y", NO_PAGE_MAPCOUNT="y")
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         self.assert_values(NO_PAGE_MAPCOUNT="n")
@@ -689,7 +734,7 @@ class KernelIntegrationTests(unittest.TestCase):
             PCIEAER="n",
             FTRACE="y",
             UPROBE_EVENTS="y",
-            EPROBE_EVENTS="y",
+            **self.known(EPROBE_EVENTS="y"),
             TCP_CONG_ADVANCED="n",
             DEBUG_FS="y",
             DEBUG_FS_ALLOW_NONE="y",
@@ -717,7 +762,7 @@ class KernelIntegrationTests(unittest.TestCase):
             MEMORY_HOTREMOVE="n",
         )
         self.assert_enabled("EDAC")
-        if "config TRACEFS_AUTOMOUNT_DEPRECATED" in (self.tree / "kernel/trace/Kconfig").read_text():
+        if "TRACEFS_AUTOMOUNT_DEPRECATED" in self.symbols:
             self.assert_values(TRACEFS_AUTOMOUNT_DEPRECATED="y")
             self.assert_success(
                 self.run_script(
@@ -790,12 +835,12 @@ class KernelIntegrationTests(unittest.TestCase):
                     DEBUG_KERNEL="y",
                     SOFTLOCKUP_DETECTOR="y",
                     DETECT_HUNG_TASK="y",
-                    DETECT_HUNG_TASK_BLOCKER="y",
                     HARDLOCKUP_DETECTOR="n",
                     DEBUG_MISC="n",
                     X86_DEBUG_FPU="n",
                     RCU_TRACE="n",
                     DEBUG_PREEMPT="n",
+                    **self.known(DETECT_HUNG_TASK_BLOCKER="y"),
                 )
 
     def test_real_server_profile_uses_lazy_preemption_when_none_is_arch_gated(self):
@@ -808,15 +853,16 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_values(PREEMPT_LAZY="y", PREEMPT_NONE="n", PREEMPT_VOLUNTARY="n", PREEMPT="n", PREEMPT_DYNAMIC="n")
 
     def test_real_unavailable_preemption_is_rejected_without_commit(self):
-        # Lazy-capable targets in 7.2 hide NONE and VOLUNTARY from the model choice.
-        if "CONFIG_ARCH_HAS_PREEMPT_LAZY=y" not in self.config.read_text():
-            self.skipTest("requires a lazy-preemption target")
+        # Linux 7.2 and newer hide NONE and VOLUNTARY from lazy-capable targets such as x86; 6.18 still offers them.
+        if "depends on !ARCH_HAS_PREEMPT_LAZY" not in (self.source / "kernel/Kconfig.preempt").read_text():
+            self.skipTest("this tree offers every model")
         result = self.run_script("--strict", "--preemption=voluntary")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("CONFIG_PREEMPT_VOLUNTARY", result.stdout + result.stderr)
         self.assertEqual(self.config.read_bytes(), self.original)
 
     def test_real_typed_kmalloc_respects_compiler_capability(self):
+        self.need("KMALLOC_PARTITION_TYPED")
         self.prepare_baseline(KMALLOC_PARTITION_CACHES="y", KMALLOC_PARTITION_RANDOM="y")
         before = self.config.read_bytes()
         has_alloc_token = "CONFIG_CC_HAS_ALLOC_TOKEN=y" in before.decode().splitlines()
@@ -891,6 +937,7 @@ class KernelIntegrationTests(unittest.TestCase):
             "SND_SOC_SOF_AMD_REMBRANDT",
             "SND_SOC_SOF_AMD_ACP63",
         ]
+        disabled = [symbol for symbol in disabled if symbol in self.symbols]
         before = self.values()
         self.assert_success(self.run_script("--strict", "--disable-symbols=" + ",".join(disabled)))
         self.assert_values(**dict.fromkeys(disabled, "n"))
@@ -898,7 +945,7 @@ class KernelIntegrationTests(unittest.TestCase):
             self.assert_values(**{symbol: before.get(symbol, "n")})
 
     def test_real_olddefconfig_dry_run(self):
-        result = self.run_script("--dry-run", "--strict", "--sched-cache=off")
+        result = self.run_script("--dry-run", "--strict", "--autogroup=off")
         self.assertEqual(result.returncode, 0, result.stdout[-5000:] + result.stderr[-5000:])
         self.assertEqual(self.config.read_bytes(), self.original)
         self.assertIn("Dry-run complete", result.stdout)
@@ -912,13 +959,18 @@ class KernelIntegrationTests(unittest.TestCase):
                 self.assertIn(line, after)
 
     def test_real_olddefconfig_commit_and_idempotence(self):
-        result = self.run_script("--strict", "--sched-cache=off", "--initrd-compression=zstd")
+        args = ["--strict", "--autogroup=off", "--initrd-compression=zstd"]
+        off = ["SCHED_AUTOGROUP", *self.known(SCHED_CACHE="n")]
+        if "SCHED_CACHE" in off:
+            args.append("--sched-cache=off")
+        result = self.run_script(*args)
         self.assertEqual(result.returncode, 0, result.stdout[-5000:] + result.stderr[-5000:])
         contents = self.config.read_text()
-        self.assertIn("# CONFIG_SCHED_CACHE is not set", contents)
+        for symbol in off:
+            self.assertIn(f"# CONFIG_{symbol} is not set", contents)
         self.assertIn("CONFIG_RD_ZSTD=y", contents)
         before = hashlib.sha256(self.config.read_bytes()).digest()
-        result = self.run_script("--strict", "--sched-cache=off", "--initrd-compression=zstd")
+        result = self.run_script(*args)
         self.assertEqual(result.returncode, 0, result.stdout[-5000:] + result.stderr[-5000:])
         self.assertEqual(hashlib.sha256(self.config.read_bytes()).digest(), before)
 
@@ -1041,7 +1093,8 @@ class KernelIntegrationTests(unittest.TestCase):
         ):
             with self.subTest(args=args):
                 self.config.write_bytes(self.original)
-                self.prepare_baseline(SWAP="y", ZSWAP="n", **{crypto: "m"})
+                # Hibernation, built in, selects the compressors it can use.
+                self.prepare_baseline(modular=True, SWAP="y", ZSWAP="n", HIBERNATION="n", **{crypto: "m"})
                 self.assert_success(self.run_script("--strict", *args, "--zswap=off"))
                 self.assert_values(ZSWAP="n", ZSWAP_SHRINKER_DEFAULT_ON="n", **{crypto: "m"})
 
@@ -1060,7 +1113,9 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_values(SWAP="n", ZSWAP="n")
 
     def test_real_risk_controls_nfs_profile_and_explicit_override(self):
-        self.prepare_baseline(MODULE_FORCE_UNLOAD="y", NFSD_FLEXFILELAYOUT="y", NFS_DISABLE_UDP_SUPPORT="n")
+        self.prepare_baseline(
+            MODULE_FORCE_UNLOAD="y", NFSD="y", NFSD_V4="y", NFSD_FLEXFILELAYOUT="y", NFS_DISABLE_UDP_SUPPORT="n"
+        )
         self.assert_success(
             self.run_script(
                 "--strict",
@@ -1104,12 +1159,25 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_values(MODULE_FORCE_UNLOAD="y", NFSD_FLEXFILELAYOUT="y", NFS_DISABLE_UDP_SUPPORT="n")
 
     def test_real_quoted_deprecation_and_alias_migration(self):
-        self.prepare_baseline(NETFILTER_XT_MATCH_DCCP="m", HID_THINGM="m", HID_LED="m")
+        self.prepare_baseline(
+            modular=True,
+            DRM="m",
+            DRM_AMDGPU="m",
+            NETFILTER_ADVANCED="y",
+            NETFILTER_XT_MATCH_DCCP="m",
+            HID_THINGM="m",
+            HID_LED="m",
+        )
+        deprecated = "match support (DEPRECATED)" in (self.source / "net/netfilter/Kconfig").read_text()
         self.assert_success(self.run_script("--strict", "--prune-legacy"))
-        self.assert_values(NETFILTER_XT_MATCH_DCCP="n", HID_THINGM="n", HID_LED="m", DRM_AMD_DC="y")
+        self.assert_values(
+            NETFILTER_XT_MATCH_DCCP="n" if deprecated else "m", HID_THINGM="n", HID_LED="m", DRM_AMD_DC="y"
+        )
 
     def test_real_help_only_legacy_with_expert_enabled(self):
-        self.prepare_baseline(EXPERT="y", SGETMASK_SYSCALL="y", GPIO_CDEV="y", GPIO_CDEV_V1="y", SND_HDA_CTL_DEV_ID="y")
+        self.prepare_baseline(
+            EXPERT="y", SGETMASK_SYSCALL="y", GPIOLIB="y", GPIO_CDEV="y", GPIO_CDEV_V1="y", SND_HDA_CTL_DEV_ID="y"
+        )
         self.assert_success(self.run_script("--strict", "--prune-legacy"))
         self.assert_values(SGETMASK_SYSCALL="n", GPIO_CDEV_V1="n", GPIO_CDEV="y", SND_HDA_CTL_DEV_ID="n")
 
@@ -1122,9 +1190,7 @@ class KernelIntegrationTests(unittest.TestCase):
                 self.assert_values(**{symbol: "y", "NO_HZ_FULL": "n", "RCU_NOCB_CPU": "n"})
 
     def test_real_profile_enables_crc_optimizations(self):
-        kconfig = self.tree / "lib/crc/Kconfig"
-        if not kconfig.is_file() or "config CRC_OPTIMIZATIONS" not in kconfig.read_text():
-            self.skipTest("CRC_OPTIMIZATIONS is not in this tree")
+        self.need("CRC_OPTIMIZATIONS")
         # The prompt exists only with EXPERT; otherwise olddefconfig forces default y.
         self.prepare_baseline(EXPERT="y", CRC_OPTIMIZATIONS="n")
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
@@ -1152,8 +1218,7 @@ class KernelIntegrationTests(unittest.TestCase):
 
     def test_real_shmem_thp_profile_default_and_override(self):
         prefix = "TRANSPARENT_HUGEPAGE_SHMEM_HUGE_"
-        if f"config {prefix}ADVISE" not in (self.tree / "mm/Kconfig").read_text():
-            self.skipTest("the shmem THP default choice is not in this tree (Linux 6.19+)")
+        self.need(prefix + "ADVISE")
         self.prepare_baseline(TRANSPARENT_HUGEPAGE="y", **{prefix + "ADVISE": "n", prefix + "NEVER": "y"})
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         self.assert_values(**{prefix + "ADVISE": "y", prefix + "NEVER": "n"})
@@ -1175,14 +1240,13 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_values(BPF_JIT="y", BPF_JIT_ALWAYS_ON="n")
 
     def test_real_native_parents_keep_pruned_children_off_after_overrides(self):
-        if "config EDAC_LEGACY_SYSFS\n" not in (self.source / "drivers/edac/Kconfig").read_text():
-            self.skipTest("EDAC legacy sysfs is not in this tree")
+        self.need("EDAC_LEGACY_SYSFS")
         host = self.use_native_host()
         (host / "proc/cpuinfo").write_text("vendor_id : AuthenticAMD\ncpu family : 25\nmodel : 97\n")
-        self.prepare_baseline(MODULES="y", EDAC="n", HWMON="n", CPU_SUP_AMD="y", X86_MCE="y", X86_MCE_AMD="y")
-        args = ("--strict", "--prune-legacy", "--native-arch", "--native-cpu=none", "--enable-symbols=HWMON")
+        self.prepare_baseline(MODULES="y", EDAC="n", WATCHDOG="n", CPU_SUP_AMD="y", X86_MCE="y", X86_MCE_AMD="y")
+        args = ("--strict", "--prune-legacy", "--native-arch", "--native-cpu=none", "--enable-symbols=WATCHDOG")
         self.assert_success(self.run_script(*args))
-        self.assert_values(EDAC="y", EDAC_LEGACY_SYSFS="n", HWMON="y")
+        self.assert_values(EDAC="y", EDAC_LEGACY_SYSFS="n", WATCHDOG="y")
         repeat = self.run_script(*args, "--dry-run")
         self.assert_success(repeat)
         self.assertIn("No changes.", repeat.stdout)
@@ -1202,7 +1266,7 @@ class KernelIntegrationTests(unittest.TestCase):
             NFS_V4_2="n",
         )
         # Linux 7.x folds NFSv4.1 into NFS_V4; LTS trees still gate NFSv4.2 on it.
-        has_v41 = "config NFS_V4_1\n" in (self.source / "fs/nfs/Kconfig").read_text()
+        has_v41 = "NFS_V4_1" in self.symbols
         if has_v41:
             baseline["NFS_V4_1"] = "n"
         self.prepare_baseline(**baseline)
@@ -1379,9 +1443,10 @@ class KernelIntegrationTests(unittest.TestCase):
 
     def test_real_native_aes_acceleration_and_overrides(self):
         self.use_native_host()
-        modern = "config CRYPTO_LIB_AES_XTS" in (self.tree / "lib/crypto/Kconfig").read_text()
+        modern = "CRYPTO_LIB_AES_XTS" in self.symbols
+        no_native = self.known(X86_NATIVE_CPU="n")
         self.prepare_baseline(
-            MODULES="y", CRYPTO="y", CRYPTO_AES="y", CRYPTO_AES_NI_INTEL="n", DM_CRYPT="n", X86_NATIVE_CPU="n"
+            MODULES="y", CRYPTO="y", CRYPTO_AES="y", CRYPTO_AES_NI_INTEL="n", DM_CRYPT="n", **no_native
         )
         args: tuple[str, ...] = ("--strict", "--optimization-profile=server", "--applications=cryptsetup")
         self.assert_success(self.run_script(*args))
@@ -1399,6 +1464,8 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_values(CRYPTO_AES_NI_INTEL="n")
         self.assert_success(self.run_script(*args, "--protected-config-symbols=CRYPTO_AES_NI_INTEL"))
         self.assert_values(CRYPTO_AES_NI_INTEL="n")
+        if not no_native:
+            return
         self.assert_success(self.run_script("--strict", "--native-cpu=on"))
         self.assert_values(X86_NATIVE_CPU="y", CRYPTO_AES_NI_INTEL="n" if modern else "m")
         self.assert_success(self.run_script("--strict", "--native-cpu=off"))
@@ -1484,7 +1551,7 @@ class KernelIntegrationTests(unittest.TestCase):
                 "hyperv",
                 {
                     "HYPERV": "y",
-                    "HYPERV_VMBUS": "y",
+                    **self.known(HYPERV_VMBUS="y"),
                     "HYPERV_STORAGE": "y",
                     "HYPERV_KEYBOARD": "y",
                     "HALTPOLL_CPUIDLE": "n",
@@ -1502,17 +1569,13 @@ class KernelIntegrationTests(unittest.TestCase):
                 self.assert_values(**expected)
 
     def test_real_profile_selects_crc32_slice_by_8(self):
-        kconfig = self.tree / "lib/Kconfig"
-        if not kconfig.is_file() or "config CRC32_SLICEBY8" not in kconfig.read_text():
-            self.skipTest("CRC32 implementation choice is not in this tree")
+        self.need("CRC32_SLICEBY8")
         self.prepare_baseline(CRC32="y", CRC32_SLICEBY8="n", CRC32_SLICEBY4="n", CRC32_BIT="n", CRC32_SARWATE="y")
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         self.assert_values(CRC32_SLICEBY8="y", CRC32_SARWATE="n", CRC32_SLICEBY4="n", CRC32_BIT="n")
 
     def test_real_profile_replaces_frame_pointer_unwinder_with_orc(self):
-        debug = self.tree / "arch/x86/Kconfig.debug"
-        if not debug.is_file() or "config UNWINDER_ORC" not in debug.read_text():
-            self.skipTest("x86 ORC unwinder is not in this tree")
+        self.need("UNWINDER_ORC")
         if "CONFIG_X86_64=y" not in self.config.read_text():
             self.skipTest("ORC unwinder depends on X86_64")
         self.prepare_baseline(UNWINDER_ORC="n", UNWINDER_FRAME_POINTER="y")
