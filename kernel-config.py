@@ -2,6 +2,7 @@
 """Tune a Linux kernel configuration against a target tree and verify olddefconfig."""
 
 import bz2
+import contextlib
 import json
 import lzma
 import os
@@ -123,10 +124,10 @@ def normalize_format(value):
     return {"lzop": "lzo", "gz": "gzip", "bz2": "bzip2", "zst": "zstd"}.get(value, value)
 
 
-def scan_cpio(data, offset, names=None):
+def scan_cpio(data, offset, names):
     """Skip a newc/crc archive using lengths, never search for magic in contents.
 
-    When ``names`` is a list, the member names are appended to it.
+    The member names are appended to ``names``.
     """
     start = offset
     for _ in range(1_000_000):
@@ -148,12 +149,11 @@ def scan_cpio(data, offset, names=None):
         if payload + size > len(data):
             raise ValueError("truncated CPIO payload")
         offset = start + ((payload + size - start + 3) & ~3)
-        if names is not None and name != b"TRAILER!!!\0":
-            names.append(name[:-1].decode(errors="replace").removeprefix("./"))
         if name == b"TRAILER!!!\0":
             if size:
                 raise ValueError("invalid CPIO trailer")
             return offset
+        names.append(name[:-1].decode(errors="replace").removeprefix("./"))
         if offset == len(data):  # A trailer is optional in the kernel format.
             return offset
     raise Unknown("CPIO entry limit exceeded")
@@ -474,7 +474,7 @@ print(json.dumps({"version":d.version,"default":defaults.get("cpio_compression")
 
 
 class Inspector:
-    def __init__(self, root=Path("/"), which=shutil.which, probe=ugrd_capabilities):
+    def __init__(self, root, which=shutil.which, probe=ugrd_capabilities):
         self.root, self.which, self.probe = Path(root), which, probe
 
     def path(self, name):
@@ -1283,17 +1283,19 @@ def acpi_ids(modalias):
 KBUILD_OBJECTS = re.compile(r"^obj-\$\(CONFIG_([A-Za-z0-9_]+)\)\s*[-+?:]?=\s*(.+)$")
 
 
-def kbuild_lines(directory):
-    """Rules of a directory's Kbuild and Makefile, without comments or continuations."""
+def kbuild_lines(file):
+    """Rules of a Kbuild file, without comments or continuations."""
+    for raw in file.read_text(errors="replace").replace("\\\n", " ").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line:
+            yield line
+
+
+def directory_rules(directory):
+    """Rules of the Kbuild and the Makefile of a directory that may lack either."""
     for name in ("Kbuild", "Makefile"):
-        try:
-            text = (directory / name).read_text(errors="replace")
-        except OSError:
-            continue
-        for raw in re.sub(r"\\\n", " ", text).splitlines():
-            line = raw.split("#", 1)[0].strip()
-            if line:
-                yield line
+        with contextlib.suppress(OSError):
+            yield from kbuild_lines(directory / name)
 
 
 def local_objects(items):
@@ -1372,7 +1374,7 @@ class SourceResolver:
             return cached
         direct_objs = set()
         comp_sources = defaultdict(set)
-        for line in kbuild_lines(directory):
+        for line in directory_rules(directory):
             if m := KBUILD_OBJECTS.match(line):
                 direct_objs.update(local_objects(m[2]))
             elif m := re.match(r"^([A-Za-z0-9_-]+)-(?:y|objs|\$\(CONFIG_[A-Za-z0-9_]+\))\s*[-+?:]?=\s*(.+)$", line):
@@ -1501,7 +1503,7 @@ class SourceResolver:
         the device.
         """
         symbol = ""
-        for line in kbuild_lines(cfile.parent):
+        for line in directory_rules(cfile.parent):
             match = KBUILD_OBJECTS.match(line)
             if match and any(Path(item).stem.replace("-", "_") == module for item in local_objects(match[2])):
                 symbol = match[1]
@@ -3139,6 +3141,10 @@ CHOICES = {
 }
 
 
+def without(names, sym):
+    return " ".join(name for name in names.split() if name != sym)
+
+
 def members(prefix, setting):
     """Symbols of the Kconfig choice that a setting selects from, one for each value but keep and off."""
     values = [value for value in CHOICES[setting].split() if value not in ("keep", "off")]
@@ -3149,6 +3155,10 @@ THP_POLICIES = members("TRANSPARENT_HUGEPAGE_", "THP")
 THP_SHMEM_POLICIES = members("TRANSPARENT_HUGEPAGE_SHMEM_HUGE_", "THP_SHMEM")
 ZSWAP_COMPRESSORS = members("ZSWAP_COMPRESSOR_DEFAULT_", "ZSWAP_COMPRESSOR")
 ZRAM_COMPRESSORS = members("ZRAM_DEF_COMP_", "ZRAM_COMPRESSOR")
+CPU_FREQ_GOVERNORS = (
+    "CPU_FREQ_DEFAULT_GOV_CONSERVATIVE CPU_FREQ_DEFAULT_GOV_ONDEMAND CPU_FREQ_DEFAULT_GOV_PERFORMANCE "
+    "CPU_FREQ_DEFAULT_GOV_POWERSAVE CPU_FREQ_DEFAULT_GOV_SCHEDUTIL CPU_FREQ_DEFAULT_GOV_USERSPACE"
+)
 DEBUG_INFO_FORMATS = "DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT DEBUG_INFO_DWARF4 DEBUG_INFO_DWARF5"
 BRANCH_PROFILERS = "PROFILE_ANNOTATED_BRANCHES PROFILE_ALL_BRANCHES"
 APPLICATIONS = [
@@ -4034,7 +4044,7 @@ class KernelConfig:
     def select(self, selected, names):
         """Like choice(), for a profile: nothing happens when the tree lacks the selected symbol."""
         if selected in self.defined and selected not in self.protected:
-            self.disable(" ".join(s for s in names.split() if s != selected))
+            self.disable(without(names, selected))
             self.enable(selected)
 
     def forget(self, *prefixes):
@@ -4642,18 +4652,15 @@ class KernelConfig:
             self.refresh()
         self.fast_defaults()
         self.scheduler(name)
+        suffix = "SCHEDUTIL" if name == "desktop" else "PERFORMANCE"
+        governor = f"CPU_FREQ_DEFAULT_GOV_{suffix} CPU_FREQ_GOV_{suffix}"
+        other_governors = without(CPU_FREQ_GOVERNORS, f"CPU_FREQ_DEFAULT_GOV_{suffix}")
         if name == "realtime":
             self.forget("ZSWAP")
             self.disable(
-                "CPU_FREQ_DEFAULT_GOV_CONSERVATIVE CPU_FREQ_DEFAULT_GOV_ONDEMAND "
-                "CPU_FREQ_DEFAULT_GOV_POWERSAVE CPU_FREQ_DEFAULT_GOV_SCHEDUTIL "
-                "CPU_FREQ_DEFAULT_GOV_USERSPACE KSM PSI PSI_DEFAULT_DISABLED SCHED_AUTOGROUP "
-                "WQ_POWER_EFFICIENT_DEFAULT ZSWAP"
+                f"{other_governors} KSM PSI PSI_DEFAULT_DISABLED SCHED_AUTOGROUP WQ_POWER_EFFICIENT_DEFAULT ZSWAP"
             )
-            self.enable(
-                "BLK_WBT BLK_WBT_MQ CGROUP_SCHED CPU_FREQ_DEFAULT_GOV_PERFORMANCE "
-                "CPU_FREQ_GOV_PERFORMANCE FAIR_GROUP_SCHED HIGH_RES_TIMERS"
-            )
+            self.enable(f"{governor} BLK_WBT BLK_WBT_MQ CGROUP_SCHED FAIR_GROUP_SCHED HIGH_RES_TIMERS")
             if self.overrides.get("SLUB_CPU_PARTIAL") != "y":
                 self.disable("SLUB_CPU_PARTIAL")
             if o.NUMA_BALANCING_MODE == "auto":
@@ -4666,10 +4673,7 @@ class KernelConfig:
             zswap = " ZSWAP ZSWAP_DEFAULT_ON"
         if name == "server":
             self.disable(
-                "CPU_FREQ_DEFAULT_GOV_CONSERVATIVE CPU_FREQ_DEFAULT_GOV_ONDEMAND "
-                "CPU_FREQ_DEFAULT_GOV_POWERSAVE CPU_FREQ_DEFAULT_GOV_SCHEDUTIL "
-                "CPU_FREQ_DEFAULT_GOV_USERSPACE NO_PAGE_MAPCOUNT RT_GROUP_SCHED SCHED_AUTOGROUP "
-                "WQ_POWER_EFFICIENT_DEFAULT"
+                f"{other_governors} NO_PAGE_MAPCOUNT RT_GROUP_SCHED SCHED_AUTOGROUP WQ_POWER_EFFICIENT_DEFAULT"
             )
             extra = "MQ_IOSCHED_DEADLINE MQ_IOSCHED_KYBER"
             basic = False
@@ -4679,32 +4683,20 @@ class KernelConfig:
                 extra += " NET_SCH_FQ NET_SCH_FQ_CODEL TCP_CONG_ADVANCED TCP_CONG_BBR"
             self.parents(parents)
             self.enable(
-                (
-                    "BLK_CGROUP BLK_CGROUP_IOCOST BLK_DEV_THROTTLING BLK_WBT BLK_WBT_MQ CFS_BANDWIDTH "
-                    "CGROUP_SCHED CPU_FREQ_DEFAULT_GOV_PERFORMANCE CPU_FREQ_GOV_PERFORMANCE FAIR_GROUP_SCHED "
-                    "KSM MEMCG TRANSPARENT_HUGEPAGE"
-                )
-                + zswap
+                f"{governor} BLK_CGROUP BLK_CGROUP_IOCOST BLK_DEV_THROTTLING BLK_WBT BLK_WBT_MQ CFS_BANDWIDTH "
+                f"CGROUP_SCHED FAIR_GROUP_SCHED KSM MEMCG TRANSPARENT_HUGEPAGE{zswap}"
             )
             self.disable("RCU_NOCB_CPU_DEFAULT_ALL")
             self.if_unset(extra)
             if basic:
                 self.disable("TCP_CONG_BIC TCP_CONG_WESTWOOD TCP_CONG_HTCP")
         else:
-            self.disable(
-                "CPU_FREQ_DEFAULT_GOV_CONSERVATIVE CPU_FREQ_DEFAULT_GOV_ONDEMAND "
-                "CPU_FREQ_DEFAULT_GOV_PERFORMANCE CPU_FREQ_DEFAULT_GOV_POWERSAVE "
-                "CPU_FREQ_DEFAULT_GOV_USERSPACE PREEMPT_RT"
-            )
+            self.disable(f"{other_governors} PREEMPT_RT")
             self.parents(parents)
             self.if_unset("BFQ_GROUP_IOSCHED IOSCHED_BFQ MQ_IOSCHED_DEADLINE")
             self.enable(
-                (
-                    "BLK_WBT BLK_WBT_MQ CGROUP_SCHED CPU_FREQ_DEFAULT_GOV_SCHEDUTIL CPU_FREQ_GOV_SCHEDUTIL "
-                    "ENERGY_MODEL FAIR_GROUP_SCHED HIGH_RES_TIMERS KSM MEMCG SCHED_AUTOGROUP "
-                    "TRANSPARENT_HUGEPAGE UCLAMP_TASK WQ_POWER_EFFICIENT_DEFAULT"
-                )
-                + zswap
+                f"{governor} BLK_WBT BLK_WBT_MQ CGROUP_SCHED ENERGY_MODEL FAIR_GROUP_SCHED HIGH_RES_TIMERS KSM "
+                f"MEMCG SCHED_AUTOGROUP TRANSPARENT_HUGEPAGE UCLAMP_TASK WQ_POWER_EFFICIENT_DEFAULT{zswap}"
             )
         self.prefer("SLUB_CPU_PARTIAL")
         self.select("TRANSPARENT_HUGEPAGE_MADVISE", THP_POLICIES)
@@ -5817,11 +5809,6 @@ class KernelConfig:
         if self.module_map is not None:
             return self.module_map
         direct, delegated = set(), set()
-        rule = re.compile(r"^\s*obj-\$\(CONFIG_(\w+)\)\s*[-+?:]?=\s*(.*)", re.MULTILINE)
-
-        def rules(file):
-            data = file.read_text(errors="replace")
-            return re.sub(r"[ \t]*#.*", "", data).replace("\\\n", " ")
 
         def submodule(directory, sym):
             file = directory / "Kbuild"
@@ -5829,15 +5816,19 @@ class KernelConfig:
                 file = directory / "Makefile"
             if not file.is_file():
                 return
-            data = rules(file)
-            entries = re.findall(r"^\s*obj-[ym]\s*[-+?:]?=\s*(.*)", data, re.MULTILINE)
-            items = " ".join(entries).split()
+            lines = list(kbuild_lines(file))
+            items = [
+                item
+                for line in lines
+                if re.match(r"obj-[ym]\s*[-+?:]?=", line)
+                for item in line.partition("=")[2].split()
+            ]
             objects = [Path(i).stem for i in items if i.endswith(".o")]
             if len(objects) != 1 or any(i.endswith("/") for i in items):
                 return
             module = objects[0]
-            guards = {key for key, _ in rule.findall(data)}
-            composite = re.search(rf"^\s*{re.escape(module)}-(?:y|objs)\s*[-+?:]?=", data, re.MULTILINE)
+            guards = {match[1] for line in lines if (match := KBUILD_OBJECTS.match(line))}
+            composite = any(re.match(rf"{re.escape(module)}-(?:y|objs)\s*[-+?:]?=", line) for line in lines)
             if sym not in guards and (not guards or composite):
                 delegated.add((sym, module, file))
 
@@ -5846,8 +5837,9 @@ class KernelConfig:
                 if name not in files:
                     continue
                 file = path / name
-                for sym, items in rule.findall(rules(file)):
-                    for item in items.split():
+                for match in filter(None, map(KBUILD_OBJECTS.match, kbuild_lines(file))):
+                    sym = match[1]
+                    for item in match[2].split():
                         if item.endswith(".o"):
                             direct.add((sym, Path(item).stem, file))
                         elif item.endswith("/") and "$" not in item:
