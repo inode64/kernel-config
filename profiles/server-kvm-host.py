@@ -40,7 +40,7 @@ OPTIONS = (
     # Set explicitly, so a baseline left by an earlier run converges too. An older
     # server profile enabled RCU_NOCB_CPU_DEFAULT_ALL, which offloads RCU callbacks
     # on every CPU (a kthread per CPU, and a higher call_rcu cost, on a host that
-    # never sets nohz_full=); the profile now disables it. The dangerous/insecure
+    # never sets nohz_full=); the profile now disables it. The observability
     # pruning removes MAGIC_SYSRQ, which a remote server should keep for emergencies
     # over the console (MAGIC_SYSRQ_SERIAL stays off). Protecting them instead would
     # keep whatever the baseline had. A trailing --enable-symbols or --disable-symbols

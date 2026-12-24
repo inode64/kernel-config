@@ -2936,7 +2936,7 @@ Notes:
   Boolean flags are off unless enabled explicitly with --foo.
   VAR=VALUE and --foo=value accept true/false, yes/no, on/off, enable/disable, and 1/0.
   --all-optimizations is flag-only and does not accept a value.
-  --dry-run shows only the config symbols that would change without modifying the real file.
+  --dry-run ends with the list of config symbols that would change and leaves the real file untouched.
   --check validates inputs and prerequisites without running make or probing modules.
   --audit-kconfig reports textual warnings and exits without applying tuning or running make.
   Audit mode accepts Kconfig-only snapshots and an optional .config; needs Python 3.11+.
