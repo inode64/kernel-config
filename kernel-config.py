@@ -3598,9 +3598,9 @@ APP_DRIVERS = {
     ),
     "wireguard": "WIREGUARD CRYPTO_CHACHA20POLY1305 CRYPTO_CURVE25519 CRYPTO_LIB_CHACHA20POLY1305",
     "docker": (
-        "NAMESPACES UTS_NS IPC_NS USER_NS PID_NS NET_NS CGROUPS CGROUP_BPF CGROUP_CPUACCT "
+        "NAMESPACES UTS_NS IPC_NS USER_NS PID_NS NET_NS CGROUPS BPF_SYSCALL CGROUP_BPF CGROUP_CPUACCT "
         "CGROUP_DEVICE CGROUP_FREEZER CGROUP_PIDS CGROUP_SCHED CFS_BANDWIDTH FAIR_GROUP_SCHED "
-        "MEMCG BLK_CGROUP POSIX_MQUEUE VETH BRIDGE BRIDGE_NETFILTER OVERLAY_FS NF_CONNTRACK "
+        "MEMCG BLK_CGROUP POSIX_MQUEUE VETH BRIDGE NETFILTER NETFILTER_ADVANCED BRIDGE_NETFILTER OVERLAY_FS NF_CONNTRACK "
         "NF_NAT NF_TABLES NF_TABLES_IPV4 NF_TABLES_IPV6 NFT_CT NFT_NAT NFT_MASQ NETFILTER_XTABLES "
         "IP_NF_IPTABLES IP6_NF_IPTABLES VXLAN"
     ),
@@ -3818,6 +3818,9 @@ class KernelConfig:
             actual = self.value(sym)
             # Built-in or module: either one gives a profile the support it asked for.
             if actual == wanted or (sym not in self.exact and {actual, wanted} == {"y", "m"}):
+                continue
+            # Kconfig hides it once any other tracer turns tracing on.
+            if sym == "ENABLE_DEFAULT_TRACERS" and sym not in self.exact and self.enabled("GENERIC_TRACER"):
                 continue
             hint = ""
             if wanted == "n":
@@ -5130,7 +5133,7 @@ class KernelConfig:
             return
         stacks = {
             "amd": "DRM_AMDGPU",
-            "intel": "DRM_I915 DRM_XE INTEL_GTT",
+            "intel": "DRM_I915 DRM_XE",
             "nouveau": "DRM_NOUVEAU FB_NVIDIA",
             "ast": "DRM_AST",
             "mgag200": "DRM_MGAG200",
@@ -5647,6 +5650,8 @@ class KernelConfig:
             self.enable(names)
         for sym in sorted(loadable):
             self.loadable(sym, modules[sym])
+            # Like any other profile request, a module is enough where a dependency is one.
+            self.exact.discard(sym)
 
     def configure(self):
         """Restore application requirements after pruning, then honor explicit overrides."""

@@ -3189,6 +3189,49 @@ config HID_LED
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("CONFIG_BRIDGE_NETFILTER requested=y final=m", result.stderr)
 
+    def test_an_on_demand_module_of_a_profile_is_accepted_as_a_module(self):
+        # iptables-legacy sees the symbol enabled by docker and asks for y; a modular NF_NAT only allows m.
+        self.add_symbols("MODULES")
+        self.add_symbols("IP_NF_NAT", kind="tristate")
+        self.set_baseline_symbols(MODULES="y", IP_NF_NAT="y")
+        env = {"LIMIT_TO_MODULE": "IP_NF_NAT"}
+        self.assert_success(self.run_script("--strict", "--applications=docker,iptables-legacy", env=env))
+        self.assert_symbol("IP_NF_NAT", "m")
+        result = self.run_script(
+            "--strict", "--applications=docker,iptables-legacy", "--enable-symbols=IP_NF_NAT", env=env
+        )
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_docker_enables_the_parents_that_a_minimal_config_leaves_off(self):
+        parents = ("NETFILTER", "NETFILTER_ADVANCED", "BPF_SYSCALL")
+        self.add_symbols(*parents, "BRIDGE_NETFILTER", "CGROUP_BPF")
+        self.set_baseline_symbols(**dict.fromkeys(parents, "n"))
+        self.assert_success(self.run_script("--strict", "--applications=docker"))
+        for symbol in (*parents, "BRIDGE_NETFILTER", "CGROUP_BPF"):
+            self.assert_symbol(symbol, "y")
+
+    def test_rasdaemon_needs_no_default_tracer_when_another_one_is_on(self):
+        env = self.make_host_root(cpuinfo=self.INTEL_CPUINFO)
+        self.add_symbols("GENERIC_TRACER", "ENABLE_DEFAULT_TRACERS")
+        args = ("--strict", "--applications=rasdaemon")
+        for tracer, extra, accepted in (("y", (), True), ("n", (), False), ("y", ("ENABLE_DEFAULT_TRACERS",), False)):
+            with self.subTest(tracer=tracer, explicit=extra):
+                self.set_baseline_symbols(GENERIC_TRACER=tracer, ENABLE_DEFAULT_TRACERS="n")
+                result = self.run_script(
+                    *args,
+                    *(f"--enable-symbols={sym}" for sym in extra),
+                    env=env | {"DROP_SYMBOLS": "ENABLE_DEFAULT_TRACERS"},
+                )
+                self.assertEqual(result.returncode == 0, accepted, result.stderr)
+
+    def test_video_leaves_the_gtt_helper_to_the_options_that_select_it(self):
+        self.add_symbols("DRM", "DRM_AMDGPU", "DRM_I915", "AGP_INTEL")
+        self.add_kconfig("config INTEL_GTT\n\ttristate\n")
+        self.set_baseline_symbols(DRM="y", DRM_I915="y", AGP_INTEL="y", INTEL_GTT="y")
+        self.assert_success(self.run_script("--strict", "--video-support=amd"))
+        self.assert_symbol("DRM_I915", "n")
+        self.assert_symbol("INTEL_GTT", "y")
+
     def test_nfs_server_reminds_about_nfsdcld_without_enabling_legacy_tracking(self):
         self.add_symbols("NFSD", "NFSD_V4", "NFSD_LEGACY_CLIENT_TRACKING")
         self.set_baseline_symbols(NFSD="y", NFSD_V4="y", NFSD_LEGACY_CLIENT_TRACKING="n")
