@@ -5671,8 +5671,9 @@ class KernelConfig:
             if self.enabled("X86_MCE") and "RAS_CEC" in self.defined:
                 if not self.enabled("DEBUG_FS"):
                     print("    RAS_CEC needs DEBUG_FS")
-                elif self.overrides.get("RAS_CEC") != "n":
-                    self.enable("RAS_CEC")
+                elif "n" not in (self.overrides.get("RAS"), self.overrides.get("RAS_CEC")):
+                    # drivers/ras/Kconfig defines it inside "if RAS".
+                    self.enable("RAS RAS_CEC")
         if o.PLATFORM_DRIVERS == "auto" and self.ecc == "off":
             self.disable(" ".join((MEMORY_DRIVERS | {"RAS_CEC"}) - self.overrides.keys()))
         if o.SERIAL_SUPPORT == "auto":

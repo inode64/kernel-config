@@ -2193,6 +2193,16 @@ config HID_LED
         self.assertIn("RAS_CEC needs DEBUG_FS", result.stdout)
         self.assert_symbol("MEMORY_FAILURE", "y")
         self.assert_symbol("RAS_CEC", "n")
+        # RAS_CEC is defined inside "if RAS", which "make defconfig" leaves off.
+        self.add_symbols("RAS")
+        self.set_baseline_symbols(**base, RAS="n")
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
+        self.assert_symbol("RAS", "y")
+        self.assert_symbol("RAS_CEC", "y")
+        self.set_baseline_symbols(**base, RAS="n")
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server", "--disable-symbols=RAS"))
+        self.assert_symbol("RAS", "n")
+        self.assert_symbol("RAS_CEC", "n")
         # Architectures without memory-failure support are left alone.
         self.set_baseline_symbols(**base | {"ARCH_SUPPORTS_MEMORY_FAILURE": "n"})
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
