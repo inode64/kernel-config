@@ -2660,6 +2660,7 @@ def blocks(path):
     menus = []
     conditions: list[str | None] = []
     last_menu = None
+    in_choice = False
     in_help = False
     help_indent = -1
     continuation = ""
@@ -2697,6 +2698,8 @@ def blocks(path):
             menus.append(prompt(text[4:]))
         elif keyword == "endmenu" and menus:
             menus.pop()
+        elif keyword in ("choice", "endchoice"):
+            in_choice = keyword == "choice"
         elif keyword == "if":
             conditions.append(last_menu[1] if last_menu and last_menu[0] in re.findall(r"\w+", text) else None)
         elif keyword == "endif" and conditions:
@@ -2710,6 +2713,7 @@ def blocks(path):
                 "properties": [],
                 "help": [],
                 "context": [s for s in menus + conditions if s],
+                "in_choice": in_choice,
             }
         if current and text and not text.startswith("#"):
             current["properties"].append((start_line, text))
@@ -3763,6 +3767,7 @@ class KernelConfig:
         self.patterns = {name: rule for name, rule in PRUNE_PATTERNS.items() if getattr(options, "PRUNE_" + name)}
         self.vendor_symbols: defaultdict[str, set[str]] = defaultdict(set)
         self.defined: set[str] = set()
+        self.choice_members: set[str] = set()
         self.requests: dict[str, str] = {}
         self.exact: set[str] = set()
         self.issues: list[str] = []
@@ -3789,6 +3794,8 @@ class KernelConfig:
             for block in blocks(path):
                 sym = block["symbol"]
                 self.defined.add(sym)
+                if block["in_choice"]:
+                    self.choice_members.add(sym)
                 if block["type"]:
                     self.types[sym] = block["type"]
                 for _, prop in block["properties"]:
@@ -4062,13 +4069,18 @@ class KernelConfig:
         selected = "PREEMPT" if mode in ("full", "rt") else "PREEMPT_" + mode.upper()
         if not self.require(selected):
             return
-        if mode == "rt":
-            if not self.require("PREEMPT_RT"):
-                return
-            self.request("PREEMPT_RT")
+        rt = mode == "rt"
+        if rt and not self.require("PREEMPT_RT"):
+            return
+        models = "PREEMPT_NONE PREEMPT_VOLUNTARY PREEMPT PREEMPT_LAZY"
+        if "PREEMPT_RT" in self.choice_members:
+            # Linux 6.12 offers it as one more model; since 6.13 it is an option next to the model.
+            models += " PREEMPT_RT"
+            if rt:
+                selected = "PREEMPT_RT"
         elif "PREEMPT_RT" in self.defined:
-            self.request("PREEMPT_RT", "n")
-        self.choice(selected, "PREEMPT_NONE PREEMPT_VOLUNTARY PREEMPT PREEMPT_LAZY")
+            self.request("PREEMPT_RT", "y" if rt else "n")
+        self.choice(selected, models)
 
     def tick(self, mode):
         if mode == "keep":

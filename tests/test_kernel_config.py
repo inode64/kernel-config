@@ -417,6 +417,25 @@ class ScriptTests(unittest.TestCase):
                 self.assert_symbol("PREEMPT_DYNAMIC", "y")
                 self.assert_symbol("PREEMPT_RT", "y" if mode == "rt" else "n")
 
+    def test_rt_replaces_the_other_models_where_it_belongs_to_their_choice(self):
+        # Linux 6.12; later kernels define PREEMPT_RT after endchoice.
+        models = ("PREEMPT_NONE", "PREEMPT_VOLUNTARY", "PREEMPT", "PREEMPT_RT")
+        members = "\n".join(f'config {sym}\n\tbool "{sym}"\n' for sym in models)
+        (self.tree / "kernel/Kconfig.preempt").write_text(f'choice\n\tprompt "Model"\n\n{members}\nendchoice\n')
+        self.set_baseline_symbols(PREEMPT_VOLUNTARY="y", EXPERT="y", ARCH_SUPPORTS_RT="y")
+        baseline = self.config.read_text()
+        for args, selected in (
+            (("--preemption=rt",), "PREEMPT_RT"),
+            (("--preempt-mode=rt",), "PREEMPT_RT"),
+            (("--optimization-profile=realtime",), "PREEMPT_RT"),
+            (("--preemption=full",), "PREEMPT"),
+        ):
+            with self.subTest(args=args):
+                self.config.write_text(baseline)
+                self.assert_success(self.run_script("--strict", *args))
+                for sym in models:
+                    self.assert_symbol(sym, "y" if sym == selected else "n")
+
     def test_tick_modes_are_exclusive(self):
         modes = {"periodic": "HZ_PERIODIC", "idle": "NO_HZ_IDLE", "full": "NO_HZ_FULL"}
         self.add_symbols(*modes.values())
