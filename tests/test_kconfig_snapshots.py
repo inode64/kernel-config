@@ -2,12 +2,18 @@
 
 import functools
 import os
+import re
 import unittest
 from unittest.mock import patch
 
 from script import SCRIPT, kernel_config
 
 SNAPSHOTS = sorted(path for path in SCRIPT.parent.glob("linux-*") if (path / "Kconfig").is_file())
+
+
+def release(snapshot):
+    """(7, 4) for linux-7.4-rc7: download-kconfig.py moves on to newer releases of each branch."""
+    return tuple(int(number) for number in re.findall(r"\d+", snapshot.name)[:2])
 
 
 @functools.cache
@@ -48,7 +54,7 @@ class SnapshotTests(unittest.TestCase):
                     }
                     <= symbols
                 )
-                if snapshot.name == "linux-7.2.0":
+                if release(snapshot) >= (7, 2):
                     self.assertTrue(
                         {
                             "KMALLOC_PARTITION_CACHES",
@@ -59,7 +65,7 @@ class SnapshotTests(unittest.TestCase):
                         }
                         <= symbols
                     )
-                elif snapshot.name in {"linux-6.18.18", "linux-6.19.8", "linux-7.0-rc3"}:
+                elif release(snapshot) <= (7, 0):
                     self.assertIn("RANDOM_KMALLOC_CACHES", symbols)
                     self.assertNotIn("KMALLOC_PARTITION_CACHES", symbols)
                     self.assertNotIn("NUMA_MIGRATION", symbols)
@@ -76,7 +82,7 @@ class SnapshotTests(unittest.TestCase):
                 self.assertIn("NETFILTER_XT_TARGET_NOTRACK", legacy)
                 # The 6.12 snapshot still supports DCCP without a deprecation
                 # annotation; only the newer reference prompts mark it legacy.
-                if snapshot.name.startswith("linux-6.12."):
+                if release(snapshot) == (6, 12):
                     self.assertNotIn("NETFILTER_XT_MATCH_DCCP", legacy)
                 else:
                     self.assertIn("NETFILTER_XT_MATCH_DCCP", legacy)
@@ -128,17 +134,18 @@ class SnapshotTests(unittest.TestCase):
                 self.assertTrue({"INIT_STACK_ALL_ZERO", "RANDSTRUCT_FULL"} <= hardening)
 
     def test_new_72_controls_are_discovered(self):
-        snapshot = SCRIPT.parent / "linux-7.2.0"
-        if not snapshot.is_dir():
-            self.skipTest("linux-7.2.0 reference snapshot is not installed")
-        for category, expected in [
-            ("debug_trace", "TRUSTED_KEYS_DEBUG"),
-            ("selftest", "AF_RXRPC_KUNIT_TEST"),
-            ("coverage", "GCOV_PROFILE_NETFILTER"),
-            ("fault_injection", "BLK_ERROR_INJECTION"),
-        ]:
-            with self.subTest(category=category):
-                self.assertIn(expected, self.discover(snapshot, category))
+        snapshots = [snapshot for snapshot in SNAPSHOTS if release(snapshot) >= (7, 2)]
+        if not snapshots:
+            self.skipTest("no reference snapshot of Linux 7.2 or newer is installed")
+        for snapshot in snapshots:
+            for category, expected in [
+                ("debug_trace", "TRUSTED_KEYS_DEBUG"),
+                ("selftest", "AF_RXRPC_KUNIT_TEST"),
+                ("coverage", "GCOV_PROFILE_NETFILTER"),
+                ("fault_injection", "BLK_ERROR_INJECTION"),
+            ]:
+                with self.subTest(version=snapshot.name, category=category):
+                    self.assertIn(expected, self.discover(snapshot, category))
 
 
 if __name__ == "__main__":

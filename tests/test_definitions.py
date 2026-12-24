@@ -1,12 +1,16 @@
-"""The option definitions agree with each other and with the help text."""
+"""The option definitions agree with each other, with the help text and with README.md."""
 
 import os
 import re
+import runpy
+import shlex
 import unittest
 from typing import get_type_hints
 from unittest.mock import patch
 
-from script import kernel_config
+from script import SCRIPT, kernel_config
+
+README = (SCRIPT.parent / "README.md").read_text()
 
 
 def flag(name):
@@ -77,6 +81,58 @@ class DefinitionTests(unittest.TestCase):
         self.assertEqual(options.applications, ["nfs-server", "qemu"])
         self.assertEqual(options.APPLICATIONS, "nfs_server,qemu")
         self.assertEqual(options.preempt, "full")
+
+
+def readme_commands():
+    """(command, arguments) of every kernel-config.py or profile run in the README's bash blocks."""
+    for _, block in re.findall(r"^( *)```bash\n(.*?)^\1```", README, re.MULTILINE | re.DOTALL):
+        for command in block.replace("\\\n", " ").splitlines():
+            words = shlex.split(command.partition(" > ")[0], comments=True)
+            settings = []
+            while words and re.fullmatch(r"[A-Z_]+=.*", words[0]):
+                setting = words.pop(0)
+                # ARCH belongs to the kernel's build system: it is read, but it is not a setting.
+                if not setting.startswith("ARCH="):
+                    settings.append(setting)
+            if words and words[0] == "python3":
+                words.pop(0)
+            if not words:
+                continue
+            script = SCRIPT.parent / words[0]
+            if script == SCRIPT:
+                yield command, [*settings, *words[1:]]
+            elif script.parent.name == "profiles":
+                yield command, [*settings, *runpy.run_path(str(script))["OPTIONS"], *words[1:]]
+
+
+class ReadmeTests(unittest.TestCase):
+    def test_every_setting_is_documented(self):
+        for name in kernel_config.DEFAULTS:
+            with self.subTest(setting=name):
+                self.assertTrue(mentions(README, name) or mentions(README, flag(name)))
+
+    def test_documented_values_are_the_accepted_ones(self):
+        documented = {
+            name: values.split("|") for name, values in re.findall(r"`([A-Z_]+)=([\w-]+(?:\|[\w-]+)+)`", README)
+        }
+        for option, values in re.findall(r"^\| `(--[\w-]+)` \| (`[\w-]+`(?:, `[\w-]+`)+) \|", README, re.MULTILINE):
+            documented[option[2:].replace("-", "_").upper()] = re.findall(r"[\w-]+", values)
+        checked = documented.keys() & kernel_config.CHOICES.keys()
+        self.assertGreater(len(checked), 20)
+        for name in sorted(checked):
+            with self.subTest(setting=name):
+                self.assertCountEqual(documented[name], kernel_config.CHOICES[name].split())
+
+    def test_application_profiles_are_listed(self):
+        [listed] = re.findall(r"Supported profiles:\n(.*)", README)
+        self.assertCountEqual(re.findall(r"`([\w-]+)`", listed), kernel_config.APPLICATIONS)
+
+    def test_example_commands_are_accepted(self):
+        commands = list(readme_commands())
+        self.assertGreater(len(commands), 30)
+        for command, argv in commands:
+            with self.subTest(command=command):
+                validated(*argv)
 
 
 if __name__ == "__main__":
