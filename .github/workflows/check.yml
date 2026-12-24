@@ -51,3 +51,40 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Run the regression suite
         run: make test
+
+  integration:
+    name: Integration (Linux ${{ matrix.linux.version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported series and the newest release the script was reviewed against.
+        # Checksums: https://cdn.kernel.org/pub/linux/kernel/v7.x/sha256sums.asc and v6.x.
+        linux:
+          - version: '6.12.123'
+            sha256: 392e4f76ff9c70efabf4dc6d35ed340934b8b8c58e1c02fe8e19c53d842d37d5
+          - version: '7.4'
+            sha256: 59e4a4492710120c2bbbb4308a230137d40e5c3addfda656ef443153f02c5db6
+    env:
+      LINUX: ${{ matrix.linux.version }}
+      SHA256: ${{ matrix.linux.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: latest-known
+          require-checksums: true
+          python-version: '3.14'
+      - name: Prepare the kernel tree
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o linux.tar.xz \
+            "https://cdn.kernel.org/pub/linux/kernel/v${LINUX%%.*}.x/linux-$LINUX.tar.xz"
+          echo "$SHA256  linux.tar.xz" | sha256sum -c -
+          tar -xf linux.tar.xz
+          make -C "linux-$LINUX" x86_64_defconfig
+      - name: Run the integration tests
+        run: make test-integration KERNEL_TEST_SRCDIR="$RUNNER_TEMP/linux-$LINUX"

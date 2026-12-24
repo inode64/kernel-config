@@ -9,7 +9,7 @@ UV ?= uv
 # stops when the lock file no longer matches pyproject.toml.
 RUN := $(UV) run --locked
 
-.PHONY: check check-static fmt fmt-check lint types lint-workflows yaml markdown privacy-check test tools
+.PHONY: check check-static fmt fmt-check lint types lint-workflows yaml markdown privacy-check test test-integration tools
 
 check: check-static test
 
@@ -49,6 +49,12 @@ privacy-check:
 # One worker per CPU: most tests run the script on a fixture tree of their own.
 test:
 	$(RUN) pytest -n auto
+
+# Runs the real olddefconfig, so it needs a complete kernel tree with a .config.
+test-integration:
+	@test -f "$(KERNEL_TEST_SRCDIR)/.config" || \
+		{ echo "set KERNEL_TEST_SRCDIR to a kernel tree with a .config" >&2; exit 2; }
+	KERNEL_TEST_SRCDIR="$(KERNEL_TEST_SRCDIR)" $(RUN) pytest -n auto tests/test_kernel_integration.py
 
 tools:
 	$(UV) sync --locked
