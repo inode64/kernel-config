@@ -181,6 +181,24 @@ class ScriptTests(unittest.TestCase):
                 sym_kind = kind or ("tristate" if sym == "ZRAM" else "bool")
                 stream.write(f'\nconfig {sym}\n\t{sym_kind} "{sym}"\n')
 
+    @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
+    def test_a_tree_that_make_cannot_write_is_rejected_before_any_change(self):
+        # Kconfig would take every failed compiler test for an unsupported option.
+        outside = self.root / "outside.config"
+        outside.write_text(self.baseline)
+        output = self.root / "output"
+        output.mkdir()
+        self.tree.chmod(0o555)
+        self.addCleanup(self.tree.chmod, 0o755)
+        for args in ((), ("--dry-run",), ("--check", "--dry-run"), ("--strict",)):
+            with self.subTest(args=args):
+                result = self.run_script(str(outside), *args)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("Kernel build directory must be writable", result.stderr)
+                self.assertFalse((self.root / "make.log").exists())
+                self.assertEqual(outside.read_text(), self.baseline)
+        self.assert_success(self.run_script(str(outside), "--dry-run", env={"KBUILD_OUTPUT": str(output)}))
+
     def test_idxd_auto_distinguishes_negative_incomplete_and_bound_hosts(self):
         self.add_symbols("X86", "MODULES", "DMADEVICES", "INTEL_IOATDMA")
         self.add_symbols("INTEL_IDXD", kind="tristate")

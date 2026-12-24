@@ -44,6 +44,7 @@ It is not a full kernel config generator. It assumes you already have a baseline
 
 - Python 3.11+ with the standard library, including `lzma` and `bz2`
 - a complete Linux kernel source tree, including `Makefile`, `Kconfig`, `scripts/Kconfig.include`, and `kernel/Kconfig.preempt`
+- write access to the kernel tree, or to `KBUILD_OUTPUT` when it is set, even with `--dry-run` or `--check`: Kconfig tests the compiler in a directory it creates there, and without it every compiler option looks unsupported, which turns off the stack protector and the CPU mitigations. For a root-owned tree use root or a writable copy
 - a readable `.config`; saving also requires a writable config and parent directory, and either root or being the owner of the config
 - `make`, the kernel's configuration build dependencies, and standard GNU/Linux command-line tools
 - an executable `scripts/config` supplied with the kernel sources and its runtime tools, including Bash
@@ -940,8 +941,8 @@ converge them on one config:
 1. Collect each running config (`/proc/config.gz`) and normalize every copy on
    the same target tree with `make KCONFIG_CONFIG=<copy> olddefconfig`.
    Differences caused only by kernel versions disappear; the rest are real
-   choices. Do it in a writable copy of the tree: `cc-option` probes fail in a
-   root-owned one. A 6.16-or-older baseline loses the legacy iptables tables
+   choices. Do it as root or in a writable copy of the tree: plain `make` does
+   not stop when its `cc-option` probes fail. A 6.16-or-older baseline loses the legacy iptables tables
    on 6.17+ (`NETFILTER_XTABLES_LEGACY=n`), so compare `iptables -V` on every
    host first.
 2. Start from the baseline that is already closest to the target and run the

@@ -6117,6 +6117,14 @@ def main(argv):
     original = (tree / (config or ".config")).resolve()
     if not original.is_file() or not os.access(original, os.R_OK):
         raise ValueError(f"Config is not a readable regular file: {original}")
+    # Kconfig tests the compiler in a directory it creates where make runs, and reads a failure as "not supported":
+    # without write access the result loses the stack protector and the CPU mitigations.
+    build = tree / os.getenv("KBUILD_OUTPUT", "")
+    if not os.access(build, os.W_OK | os.X_OK):
+        raise ValueError(
+            f"Kernel build directory must be writable, even for a dry run: {build} "
+            "(Kconfig tests the compiler there; use root or a writable copy of the tree)"
+        )
     if not options.DRY_RUN and not (os.access(original, os.W_OK) and os.access(original.parent, os.W_OK)):
         raise ValueError(f"Config and its parent directory must be writable: {original}")
     for name in ("INITRAMFS_CONFIG", "INITRAMFS_IMAGE"):
