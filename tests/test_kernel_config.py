@@ -436,6 +436,34 @@ class ScriptTests(unittest.TestCase):
                 for sym in models:
                     self.assert_symbol(sym, "y" if sym == selected else "n")
 
+    def test_initrd_decoder_is_selected_for_an_image_that_does_not_cover_the_root(self):
+        # The producer's format is known; the missing mdraid module is a separate problem.
+        interpreter = self.root / "python/python3"
+        interpreter.parent.mkdir()
+        self.write_tool(
+            interpreter, """#!/bin/sh\necho '{"version": "2.2.0", "default": "xz", "xz": true, "zstd": true}'\n"""
+        )
+        self.write_tool(self.root / "bin/ugrd", f"#!{interpreter}\n")
+        env = self.make_host_root(cmdline="\n")
+        host = Path(env["KC_HOST_ROOT"])
+        md = host / "sys/class/block/md0/md"
+        md.mkdir(parents=True)
+        (md / "level").write_text("raid1\n")
+        (md / "metadata_version").write_text("0.90\n")
+        (host / "proc/self").mkdir()
+        (host / "proc/self/mountinfo").write_text("26 2 9:0 / / rw - ext4 /dev/md0 rw\n")
+        self.set_baseline_symbols(RD_XZ="n")
+        args = ("--initramfs-generator=ugrd", "--initrd-compression=auto")
+        result = self.run_script("--strict", *args, env=env)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("Strict initramfs validation failed", result.stderr)
+        self.assert_untouched()
+        result = self.run_script(*args, env=env)
+        self.assert_success(result)
+        self.assertIn("incompatible: ugrd root coverage: ugrd.fs.mdraid is not listed", result.stdout)
+        self.assertNotIn("Cannot infer", result.stderr)
+        self.assert_symbol("RD_XZ", "y")
+
     def test_tick_modes_are_exclusive(self):
         modes = {"periodic": "HZ_PERIODIC", "idle": "NO_HZ_IDLE", "full": "NO_HZ_FULL"}
         self.add_symbols(*modes.values())

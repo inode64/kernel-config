@@ -82,8 +82,9 @@ class Unknown(ValueError):
     """Insufficient evidence, distinct from a known incompatible image."""
 
 
-def issue(status, message):
-    return {"status": status, "message": message}
+def issue(status, message, *, root=False):
+    """A problem of the initramfs. `root` marks one about reaching the root device, not about its compression."""
+    return {"status": status, "message": message, "root": root}
 
 
 def shell_literals(path, keys):
@@ -851,6 +852,7 @@ class Inspector:
                     issue(
                         "incompatible",
                         f"ugrd root coverage: {module} is not listed in modules of {config}; {reasons[layer['type']]}",
+                        root=True,
                     )
                 )
         if md_layers and root["other_md"]:
@@ -3862,7 +3864,9 @@ class KernelConfig:
             auto,
         )
         if auto:
-            if self.evidence["needs_initrd"] and not blocking_issues(self.evidence["issues"]):
+            # An image that cannot reach the root still needs its decoder, and has its own message in the report.
+            unknown = [found for found in blocking_issues(self.evidence["issues"]) if not found["root"]]
+            if self.evidence["needs_initrd"] and not unknown:
                 self.required_initrd = ["BLK_DEV_INITRD"] + [
                     "RD_" + fmt.upper() for fmt in self.evidence["required_formats"]
                 ]
