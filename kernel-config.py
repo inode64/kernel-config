@@ -4842,6 +4842,18 @@ class KernelConfig:
             else "unknown"
         )
 
+    def bmc(self):
+        """Evidence of a baseboard management controller, or an empty string."""
+        h = self.host
+        for evidence, path, prefix in (
+            ("SMBIOS type 38", "sys/firmware/dmi/entries", f"{SMBIOS_IPMI}-"),
+            ("ACPI IPI0001", "sys/bus/acpi/devices", "IPI0001:"),
+            ("IPMI device", "sys/class/ipmi", "ipmi"),
+        ):
+            if any(name.startswith(prefix) for name in h.children(path)):
+                return evidence
+        return ""
+
     def auto_profile(self, explicit_guest):
         apps = self.options.applications
         for profile, roles, label in (
@@ -4879,6 +4891,14 @@ class KernelConfig:
         if local == "baremetal":
             chassis = self.host.read("sys/class/dmi/id/chassis_type")
             if chassis in DESKTOP_CHASSIS:
+                bmc = self.bmc()
+                if bmc:
+                    # Tower servers report the same chassis types as desktops.
+                    return (
+                        "none",
+                        f"SMBIOS chassis type {chassis} is a desktop one, but the machine has a BMC ({bmc}); "
+                        "select server or desktop explicitly",
+                    )
                 return (
                     "desktop",
                     f"local desktop/portable chassis: SMBIOS type {chassis}",

@@ -203,7 +203,7 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
   | Declared `qemu`, `docker`, `ceph`, `nfs-server`, `samba` or `openvswitch` application | `server` |
   | Explicit QEMU/KVM, VMware, Hyper-V or VirtualBox guest target | `server` |
   | Locally detected supported guest | `server` |
-  | Local desktop, laptop, convertible or tablet SMBIOS chassis | `desktop` |
+  | Local desktop, tower, laptop, convertible or tablet SMBIOS chassis without a BMC | `desktop` |
   | Local server, rack, multi-system or blade SMBIOS chassis | `server` |
   | Missing, ambiguous or unsupported evidence | `none` (keep profile defaults unchanged) |
 
@@ -211,6 +211,8 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
   workload. Declare `--applications=desktop` or choose `--optimization-profile=desktop`
   for an interactive guest. Monitoring tools, VPN/firewall support, a GPU/BMC,
   CPU count, and NFS client support alone do not establish the machine's role.
+  A desktop or tower chassis with a BMC is ambiguous, since tower servers report the
+  same chassis types: `auto` leaves the profile unset and asks for an explicit choice.
   The chassis interpretation follows [SMBIOS type 3 as decoded by dmidecode](https://github.com/mirror/dmidecode/blob/master/dmidecode.c).
 
   Local detection is skipped with `CROSS_COMPILE` or a different target `ARCH`;

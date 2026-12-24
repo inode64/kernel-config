@@ -521,6 +521,25 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("Auto optimization profile: none", result.stderr)
         self.assertIn("insufficient target role evidence", result.stderr)
 
+    def test_auto_profile_leaves_a_desktop_chassis_with_a_bmc_undecided(self):
+        for evidence in ({"dmi_entries": ("38-0",)}, {"acpi": ("IPI0001:00",)}, {"ipmi": True}):
+            with self.subTest(evidence=evidence):
+                shutil.rmtree(self.root / "host", ignore_errors=True)
+                device = evidence.pop("ipmi", False)
+                env = self.make_host_root(cpuinfo="processor : 0\nflags : sse2\n", sys_vendor="Example", **evidence)
+                host = Path(env["KC_HOST_ROOT"])
+                if device:
+                    (host / "sys/class/ipmi/ipmi0").mkdir(parents=True)
+                chassis = host / "sys/class/dmi/id/chassis_type"
+                for value, profile, reason in (("7", "none", "has a BMC"), ("23", "server", "server chassis")):
+                    chassis.write_text(value + "\n")
+                    result = self.run_script("--check", "--optimization-profile=auto", env=env)
+                    self.assert_success(result)
+                    self.assertIn(f"Auto optimization profile: {profile}", result.stderr)
+                    self.assertIn(reason, result.stderr)
+                result = self.run_script("--check", "--optimization-profile=auto", "--applications=desktop", env=env)
+                self.assertIn("Auto optimization profile: desktop", result.stderr)
+
     def test_auto_profile_distinguishes_local_guest_from_a_baremetal_target(self):
         env = self.make_host_root(cpuinfo="processor : 0\nflags : hypervisor\n", sys_vendor="QEMU")
         (Path(env["KC_HOST_ROOT"]) / "sys/class/dmi/id/chassis_type").write_text("3\n")
