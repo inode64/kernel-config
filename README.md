@@ -54,8 +54,7 @@ Relative source paths are resolved from the invocation directory. A relative `CO
 
 Some auto-detection features use host tools if available:
 
-- `xfs_info` for XFS feature detection
-- `findmnt` for mounted XFS discovery
+- `findmnt` and `xfs_info` for the features of the mounted XFS filesystems
 
 ## Quick Start
 
@@ -97,7 +96,7 @@ Boolean flags are off unless enabled explicitly with `--foo`. For `VAR=VALUE` an
 
 `--all-optimizations` is flag-only. Do not pass `ALL_OPTIMIZATIONS=true|false` or `--all-optimizations=<value>`.
 
-`--dry-run` is a boolean flag. When enabled, the script prints only the final `.config` symbols that would change and leaves the real file untouched.
+`--dry-run` is a boolean flag. When enabled, the script ends with the list of `.config` symbols that would change and leaves the real file untouched.
 
 `PROTECTED_CONFIG_SYMBOLS` accepts a comma-separated list of symbols that the script must not modify. Symbols may be passed as `FOO` or `CONFIG_FOO`.
 
@@ -143,7 +142,7 @@ The genkernel adapter reads its installed compression table and checks executabl
 
 The ugrd adapter supports the verified 2.x XZ/ZSTD/uncompressed interface. It checks defaults and Python compression dependencies in the builder's interpreter (including an unambiguous Gentoo python-exec launcher). Having the `zstd` executable does not substitute for Python `zstandard`. Unknown versions, custom build hooks, or ambiguous interpreters are not certified. Neither adapter runs genkernel/ugrd or changes their configuration.
 
-**Root coverage.** The inspection also reads `/proc/self/mountinfo` and sysfs (never `blkid`, `mdadm` or `lvm`) to learn which layers sit under `/`: md arrays (`md/level`, `md/metadata_version`, `md/uuid`), LVM and LUKS device-mapper targets (`dm/uuid` prefix), partitions and nested `slaves/`. The inspected host is `--host-root` of the discover phase (`HOST_ROOT`, default `/`), so a chroot can be checked. With ugrd, each layer needs its module in the image: `ugrd.fs.mdraid` for md, `ugrd.fs.lvm` for LVM, `ugrd.crypto.cryptsetup` for LUKS. When the root is a device-mapper node (LVM or LUKS, possibly on md), ugrd 2.x's `_autodetect_dm` follows the slaves recursively and enables every one of them, so an unlisted module is reported as `autodetected` with a **warning** that recommends listing it. That autodetection is off when `hostonly`, `autodetect_dm` or the layer's switch (`autodetect_lvm`, `autodetect_raid`, `autodetect_luks`) is `false`, and it does not cover a root mounted directly from `/dev/mdN`: there it stops at «No device mapper name found» and never reaches the `linux_raid_member` check, so a host with root on `/dev/md127` (RAID5, metadata 0.90) got an initramfs without `mdadm`. In those cases an unlisted module is **incompatible**. When other md arrays exist, `ugrd.fs.mdraid` copies the host `/etc/mdadm.conf` and runs `mdadm --assemble --scan`; if that file has no `ARRAY` entry for the root array's UUID (and no `[copies.*]` entry replaces `/etc/mdadm.conf`), assembly depends on scanning every member at boot, so the report emits a **warning** (a slow USB member can leave another array half assembled). The final `.config` must provide the layer symbols as `y` or `m`: `BLK_DEV_MD` plus the level symbol (`MD_RAID0`, `MD_RAID1`, `MD_RAID10`, `MD_RAID456`, `MD_LINEAR`) for md, `BLK_DEV_DM` for LVM, `BLK_DEV_DM` and `DM_CRYPT` for LUKS. With genkernel the root device is reported as a note only (its `--mdadm`/`--lvm`/`--luks` options are not inspected). Roots that are not a single block device (btrfs multi-device, zfs, nfs, `rootfs`) and `/dev/root` are reported as notes, not failures. Warnings are shown but never fail validation or `--strict`.
+**Root coverage.** The inspection also reads `/proc/self/mountinfo` and sysfs (never `blkid`, `mdadm` or `lvm`) to learn which layers sit under `/`: md arrays (`md/level`, `md/metadata_version`, `md/uuid`), LVM and LUKS device-mapper targets (`dm/uuid` prefix), partitions and nested `slaves/`. The inspected host is the one under `KC_HOST_ROOT` (default `/`). With ugrd, each layer needs its module in the image: `ugrd.fs.mdraid` for md, `ugrd.fs.lvm` for LVM, `ugrd.crypto.cryptsetup` for LUKS. When the root is a device-mapper node (LVM or LUKS, possibly on md), ugrd 2.x's `_autodetect_dm` follows the slaves recursively and enables every one of them, so an unlisted module is reported as `autodetected` with a **warning** that recommends listing it. That autodetection is off when `hostonly`, `autodetect_dm` or the layer's switch (`autodetect_lvm`, `autodetect_raid`, `autodetect_luks`) is `false`, and it does not cover a root mounted directly from `/dev/mdN`: there it stops at «No device mapper name found» and never reaches the `linux_raid_member` check, so a host with root on `/dev/md127` (RAID5, metadata 0.90) got an initramfs without `mdadm`. In those cases an unlisted module is **incompatible**. When other md arrays exist, `ugrd.fs.mdraid` copies the host `/etc/mdadm.conf` and runs `mdadm --assemble --scan`; if that file has no `ARRAY` entry for the root array's UUID (and no `[copies.*]` entry replaces `/etc/mdadm.conf`), assembly depends on scanning every member at boot, so the report emits a **warning** (a slow USB member can leave another array half assembled). The final `.config` must provide the layer symbols as `y` or `m`: `BLK_DEV_MD` plus the level symbol (`MD_RAID0`, `MD_RAID1`, `MD_RAID10`, `MD_RAID456`, `MD_LINEAR`) for md, `BLK_DEV_DM` for LVM, `BLK_DEV_DM` and `DM_CRYPT` for LUKS. With genkernel the root device is reported as a note only (its `--mdadm`/`--lvm`/`--luks` options are not inspected). Roots that are not a single block device (btrfs multi-device, zfs, nfs, `rootfs`) and `/dev/root` are reported as notes, not failures. Warnings are shown but never fail validation or `--strict`.
 
 ```text
 Initramfs compression: incompatible
@@ -234,7 +233,7 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
 
   Current profile behavior:
 
-  All profiles enable `CC_OPTIMIZE_FOR_PERFORMANCE`, topology-aware scheduling (`SCHED_MC`, `SCHED_SMT`, `SCHED_CLUSTER`, `SCHED_MC_PRIO`), the TEO cpuidle governor (`CPU_IDLE_GOV_TEO`, turning `CPU_IDLE_GOV_MENU` off: with both built in the kernel uses menu, rating 20, and never TEO, rating 19; `--enable-symbols=CPU_IDLE_GOV_MENU` keeps both for a `cpuidle.governor=` choice at boot), `RSEQ`, and disable `SLUB_TINY`, `BASE_SMALL` (when `EXPERT=y` exposes it), and the Project C alternative scheduler (`SCHED_ALT`, BMQ/PDS from gentoo-sources `USE=experimental`, which replaces EEVDF and rules out PSI, `SCHED_CACHE`, `SCHED_CORE`, NUMA balancing, `UCLAMP_TASK`, `PREEMPT_RT` and sched_ext). On 6.12–6.18 kernels where `SLUB_CPU_PARTIAL` still exists (before slab sheaves replaced per-CPU partial slabs), `server` and `desktop` keep per-CPU partial caches enabled when `SMP=y`, while `realtime` disables them as recommended by `mm/Kconfig` to avoid overflow lock latency spikes. On x86_64 they replace the frame-pointer unwinder with ORC (`UNWINDER_ORC`). `arch/x86/Kconfig.debug` documents that unwinder as 5-10% faster than frame pointers, at roughly 2-4MB more RAM, and it is the x86_64 default. A baseline already using `UNWINDER_GUESS`, a protected choice member, or an explicit `--enable-symbols`/`--disable-symbols` for the choice is left alone. arm64 selects `FRAME_POINTER` itself and has no ORC unwinder, so it is unchanged. They also enable `CRC_OPTIMIZATIONS` when that symbol exists (6.18+; `lib/crc/Kconfig` says to keep it enabled unless minimizing size, because disabling it makes CRC much slower) and `RAID6_PQ_BENCHMARK` whenever `RAID6_PQ` is enabled (`y` or `m`), so RAID6 automatically picks the fastest SIMD implementation at init. On 6.12, which has no such symbol, a slower `CRC32` implementation (`CRC32_SLICEBY4`, `CRC32_SARWATE` or `CRC32_BIT`) is moved to `CRC32_SLICEBY8` when `CRC32` is enabled. That is the choice default, and `lib/Kconfig` calls it the fastest of the four. When the baseline already has `BPF` and a JIT backend (`HAVE_CBPF_JIT` or `HAVE_EBPF_JIT`), all profiles also enable `BPF_JIT` so seccomp-bpf, socket filters and eBPF execute as native machine code instead of in the software interpreter, and enable `BPF_JIT_ALWAYS_ON` when `BPF_SYSCALL` and `HAVE_EBPF_JIT` are present (matching Fedora, RHEL, Arch, Ubuntu and Gentoo dist-kernel; pass `--disable-symbols=BPF_JIT_ALWAYS_ON` to keep the interpreter fallback). When `NET` is enabled, all profiles also restore the upstream SMP network-scaling defaults (`PCPU_DEV_REFCNT`, `BQL`, `RPS` and `RFS_ACCEL`) whenever their `SMP`/`SYSFS` dependencies are met. On x86_64, all optimization profiles and guest host types also enable `X86_X2APIC` when its prerequisites (`X86_LOCAL_APIC` plus either `IRQ_REMAP` with `IOMMU_SUPPORT` or `HYPERVISOR_GUEST`) hold: it replaces MMIO local-APIC accesses (and VM-exiting MMIO traps in guests) with faster MSR accesses and falls back safely on hardware without x2APIC.
+  All profiles enable `CC_OPTIMIZE_FOR_PERFORMANCE`, topology-aware scheduling (`SCHED_MC`, `SCHED_SMT`, `SCHED_CLUSTER`, `SCHED_MC_PRIO`), the TEO cpuidle governor (`CPU_IDLE_GOV_TEO`, turning `CPU_IDLE_GOV_MENU` off: with both built in the kernel uses menu, rating 20, and never TEO, rating 19; `--enable-symbols=CPU_IDLE_GOV_MENU` keeps both for a `cpuidle.governor=` choice at boot), `RSEQ`, and disable `SLUB_TINY`, `BASE_SMALL` (when `EXPERT=y` exposes it), and the Project C alternative scheduler (`SCHED_ALT`, BMQ/PDS from gentoo-sources `USE=experimental`, which replaces EEVDF and rules out PSI, `SCHED_CACHE`, `SCHED_CORE`, NUMA balancing, `UCLAMP_TASK`, `PREEMPT_RT` and sched_ext). On 6.12–6.18 kernels where `SLUB_CPU_PARTIAL` still exists (before slab sheaves replaced per-CPU partial slabs), `server` and `desktop` keep per-CPU partial caches enabled when `SMP=y`, while `realtime` disables them as recommended by `mm/Kconfig` to avoid overflow lock latency spikes. On x86_64 they replace the frame-pointer unwinder with ORC (`UNWINDER_ORC`). `arch/x86/Kconfig.debug` documents that unwinder as 5-10% faster than frame pointers, at roughly 2-4MB more RAM, and it is the x86_64 default. A baseline already using `UNWINDER_GUESS`, a protected choice member, or an explicit `--enable-symbols`/`--disable-symbols` for the choice is left alone. arm64 selects `FRAME_POINTER` itself and has no ORC unwinder, so it is unchanged. They also enable `CRC_OPTIMIZATIONS` when that symbol exists (6.14+; `lib/crc/Kconfig` says to keep it enabled unless minimizing size, because disabling it makes CRC much slower) and `RAID6_PQ_BENCHMARK` whenever `RAID6_PQ` is enabled (`y` or `m`), so RAID6 automatically picks the fastest SIMD implementation at init. On 6.12 and 6.13, which have no such symbol, a slower `CRC32` implementation (`CRC32_SLICEBY4`, `CRC32_SARWATE` or `CRC32_BIT`) is moved to `CRC32_SLICEBY8` when `CRC32` is enabled. That is the choice default, and `lib/Kconfig` calls it the fastest of the four. When the baseline already has `BPF` and a JIT backend (`HAVE_CBPF_JIT` or `HAVE_EBPF_JIT`), all profiles also enable `BPF_JIT` so seccomp-bpf, socket filters and eBPF execute as native machine code instead of in the software interpreter, and enable `BPF_JIT_ALWAYS_ON` when `BPF_SYSCALL` and `HAVE_EBPF_JIT` are present (matching Fedora, RHEL, Arch, Ubuntu and Gentoo dist-kernel; pass `--disable-symbols=BPF_JIT_ALWAYS_ON` to keep the interpreter fallback). When `NET` is enabled, all profiles also restore the upstream SMP network-scaling defaults (`PCPU_DEV_REFCNT`, `BQL`, `RPS` and `RFS_ACCEL`) whenever their `SMP`/`SYSFS` dependencies are met. On x86_64, all optimization profiles and guest host types also enable `X86_X2APIC` when its prerequisites (`X86_LOCAL_APIC` plus either `IRQ_REMAP` with `IOMMU_SUPPORT` or `HYPERVISOR_GUEST`) hold: it replaces MMIO local-APIC accesses (and VM-exiting MMIO traps in guests) with faster MSR accesses and falls back safely on hardware without x2APIC.
 
   Hardware-specific AES-NI and posted MSI tuning requires `--native-cpu=auto`
   or `--native-cpu=on` and positive local hardware evidence, described below.
@@ -501,7 +500,7 @@ The performance-control names above remain supported. If both control families a
 Overridden settings are skipped before applying their dependencies. RT and NUMA conflict checks also cover the legacy option names, including in `--check` mode.
 
 - `PRUNE_OBSERVABILITY`
-  Disables tracing, perf, debugfs, runtime verification, and related observability features.
+  Disables tracing, kprobe and uprobe events, debugfs, Magic SysRq, runtime verification, and related observability features. `PERF_EVENTS` stays as it is.
 
 - `PRUNE_LEGACY`
   Disables old compatibility options and symbols marked legacy/deprecated in Kconfig, plus reviewed help-only cases: old GPIO ABIs, HDA control identifiers and obsolete syscalls. `SGETMASK_SYSCALL` is retained with a message when its prompt is hidden by `EXPERT=n`; the script does not enable `EXPERT` implicitly. Preserves `CRYPTO_USER_API*`: a deprecation label does not establish that AF_ALG is unused. Obsolete algorithms have a separate explicit control below.
@@ -541,7 +540,7 @@ Overridden settings are skipped before applying their dependencies. RT and NUMA 
   Disables symbols whose Kconfig prompt is explicitly marked `DANGEROUS` or `unsafe`, plus reviewed help-only risks: forced module loading/unloading, raw CXL commands, destructive MMC tests, IOMMUFD tests, experimental AT91 I2C slave support and the testing-only NFS flexfile server.
 
 - `PRUNE_UNUSED_MODULES`
-  Probes direct `CONFIG_*=m` module mappings that are not currently loaded. It disables symbols only when the module fails to load or does not remain initialized after probing; if the module is simply unused but loadable, it is only reported.
+  Probes direct `CONFIG_*=m` module mappings that are not currently loaded. It disables symbols only when the module fails to load or does not remain initialized after probing; a module that is simply unused but loadable is kept.
   Module-name comparisons normalize `-` and `_` so Kbuild names like `kvm-amd` still match runtime names such as `kvm_amd`.
 
 Automatic discovery-based pruning scans common files, the generic `arch/Kconfig`, and the target `arch/<target>/` tree resolved from `ARCH` or `uname -m` (ignoring prompts from other architectures), and only edits boolean/tristate options with a prompt for the target architecture. Hidden capabilities, `ARCH_*`/`HAVE_*` symbols, and numeric/string values are skipped. Simple prompt guards such as `if EXPERT` are checked against the working configuration; complex guards are conservatively left for explicit controls. Options selected by retained enabled features are preserved, including transitive selections. Conditional selects are treated conservatively as potentially active. The kernel's `olddefconfig` still resolves dependencies and selections.
@@ -666,8 +665,7 @@ These options change kernel build configuration and defaults. They do not create
   `off` disables only IDXD and its dependents. IOAT DMA is independent.
 
 - `IPMI_SSIF=none|auto|on|off` / `--ipmi-ssif=MODE`
-  Defaults to `none`. On native hosts, `auto` uses Python 3.11+ to check sysfs and
-  SMBIOS type 38. A bound SSIF driver or firmware SSIF device enables support.
+  Defaults to `none`. On native hosts, `auto` checks sysfs and SMBIOS type 38. A bound SSIF driver or firmware SSIF device enables support.
   Only confirmed KCS, SMIC or BT firmware interfaces with active `ipmi_si` and
   no SSIF evidence allow pruning. Missing evidence preserves the baseline.
   `on` requests I2C, IPMI_HANDLER and IPMI_SSIF. `off` disables only IPMI_SSIF.
@@ -706,18 +704,18 @@ These options change kernel build configuration and defaults. They do not create
   - ACPI `IPI0001` or SMBIOS type 38: `IPMI_HANDLER`, `IPMI_DEVICE_INTERFACE`, `IPMI_SI` (or `IPMI_SSIF` with `I2C` when SMBIOS type 38 reports interface type 4 / SSIF), `ACPI_IPMI`.
   - ACPI `ACPI000D` (ACPI 4.0 power meter): `SENSORS_ACPI_POWER` plus the IPMI set, because `_PMM` reads an IPMI OperationRegion; without `acpi_ipmi` the kernel logs `No handler for Region [POWR] [IPMI]` on every hwmon read.
   - `dmi/id/sys_vendor` HP/HPE: `HP_ILO`, `HP_WATCHDOG` (confirmed by PCI `103c:3306`/`103c:3307` when visible). Dell: `DCDBAS`, `DELL_SMBIOS`. Supermicro: nothing beyond IPMI.
-  - With ECC evidence: Intel host bridge (PCI class `0600`, the device ids handled by `ie31200_edac`): `EDAC_IE31200`; Xeon families by CPU model: `EDAC_SBRIDGE`, `EDAC_SKX`, `EDAC_I10NM` (including Ice Lake-X/D and Snow Ridge). AMD family 0fh+: `EDAC_AMD64`, plus `AMD_ATL` on Zen when the target tree provides it. AMD `EDAC_DECODE_MCE` is requested independently of DRAM ECC because CPU/cache machine checks remain useful. The CPU vendor follows `CPU_VENDOR_FILTER` when set, so the two phases never contradict each other.
+  - With ECC evidence: Intel host bridge (PCI class `0600`, the device ids handled by `ie31200_edac`): `EDAC_IE31200`; Xeon families by CPU model: `EDAC_SBRIDGE`, `EDAC_SKX`, `EDAC_I10NM` (including Ice Lake-X/D and Snow Ridge). AMD family 0fh+: `EDAC_AMD64`, plus `AMD_ATL` on Zen when the target tree provides it. AMD `EDAC_DECODE_MCE` is requested independently of DRAM ECC because CPU/cache machine checks remain useful. The CPU vendor follows `CPU_VENDOR_FILTER` when set, so the two never contradict each other.
   - Intel SMBus (class `0c05`): `I2C_I801`. Intel LPC/eSPI bridge (class `0601`): `ITCO_WDT` (plus `LPC_ICH` when `EXPERT=y`; hpwdt and iTCO can coexist). AMD/ATI/Hygon FCH SMBus (`1022:790b`, `1022:780b`, `1d94:790b`, `1002:4385`): `I2C_PIIX4` and `SP5100_TCO` (because `sp5100_tco` does not bind as a `pci_driver`). CPU sensors: `SENSORS_CORETEMP` (plus `X86_PKG_TEMP_THERMAL` when every visible CPU advertises `pts` and `NET`/`X86_THERMAL_VECTOR` are enabled) or `SENSORS_K10TEMP`.
 
   EDAC, PCH, hwmon and watchdog detection is x86-only. `PROTECTED_CONFIG_SYMBOLS` and the explicit symbol lists still take precedence.
 
-  DRAM ECC detection reuses the Python hardware helper. Active EDAC DIMM/rank/row
+  In DRAM ECC detection, active EDAC DIMM/rank/row
   correction modes take precedence; otherwise it reads SMBIOS types 16 and 17
   directly from `/sys/firmware/dmi/tables/DMI`. ECC correction plus DIMM check bits
   allows driver requests. Only complete, consistent records showing no ECC and
   equal total/data widths for every populated system DIMM allow removal of the
   listed memory drivers, `AMD_ATL` and `RAS_CEC`. Empty sockets do not count as
-  non-ECC memory. Missing permissions, Python, firmware data or conflicting records
+  non-ECC memory. Missing permissions, firmware data or conflicting records
   mean **unknown**: no new memory-driver request and no removal of existing support.
   A CPU family or module alias alone is insufficient. SMBIOS evidence identifies
   candidates; verify controller registration after boot to confirm firmware enabled
@@ -1041,20 +1039,21 @@ Several parameters support `auto`. Current detection logic is intentionally simp
   Checks `/sys/class/iommu/*`, then the ACPI `DMAR` (Intel VT-d) or `IVRS` (AMD-Vi) table under `/sys/firmware/acpi/tables`; without either it resolves to `off`. The vendor driver is still chosen from the CPU vendor.
 
 - `PLATFORM_DRIVERS=auto`
-  Reads `/sys/bus/acpi/devices`, `/sys/firmware/dmi/entries`, `/sys/class/dmi/id/sys_vendor`, `/sys/bus/pci/devices/*/{vendor,device,class}` and `/proc/cpuinfo`. All of these are world-readable; root is not required.
+  Reads `/sys/bus/acpi/devices`, `/sys/firmware/dmi/entries`, `/sys/class/dmi/id/sys_vendor`, `/sys/bus/pci/devices/*/{vendor,device,class}` and `/proc/cpuinfo`, which every user can read. Only root can read the SMBIOS tables: without it, DRAM ECC is unknown unless EDAC is active, and an IPMI controller described only by SMBIOS type 38 is taken as a system interface instead of SSIF.
 
 - `NUMA_SUPPORT=auto`
   Checks `/sys/devices/system/node`.
 
 - `NR_CPUS=auto`
-  Uses CPU topology from `/sys/devices/system/cpu`, then falls back to `getconf`, `nproc`, or `/proc/cpuinfo`.
+  Uses CPU topology from `/sys/devices/system/cpu`, then falls back to the CPU count that Python reports.
 
 - XFS feature checks
-  If XFS is present and mounted, the script inspects mounted filesystems with `xfs_info` and toggles:
+  If the running host has XFS filesystems mounted, the script inspects them with `xfs_info` and toggles the options below.
+  Without any, with `KC_HOST_ROOT` or for another architecture, they stay as they are:
   `CONFIG_XFS_SUPPORT_V4`
   `CONFIG_XFS_SUPPORT_ASCII_CI`
 
-`KC_HOST_ROOT=/path` prefixes every `/sys` and `/proc` read used by auto-detection and is the root the initramfs inspector reads (its `/etc`, `/proc/self/mountinfo` and `/sys/class/block`). Native device discovery also reads the capture's `/proc/sys/kernel/osrelease` and `/lib/modules/<release>/modules.alias`, `modules.builtin` and `modules.builtin.modinfo`; it resolves captured sysfs links within that root and never falls back to live module metadata for an offline capture. It exists for the test suite and for offline analysis of a captured sysfs; it is not a tuning option, and tools such as `findmnt`, `nproc` or `xfs_info` still see the real host. A capture cannot run its own `rasdaemon --version`, so `KC_RASDAEMON_VERSION` (for example `1.0.0`) gives the `rasdaemon` profile the release installed on the captured host.
+`KC_HOST_ROOT=/path` prefixes every `/sys` and `/proc` read used by auto-detection and is the root the initramfs inspector reads (its `/etc`, `/proc/self/mountinfo` and `/sys/class/block`). Native device discovery also reads the capture's `/proc/sys/kernel/osrelease` and `/lib/modules/<release>/modules.alias`, `modules.builtin` and `modules.builtin.modinfo`; it resolves captured sysfs links within that root and never falls back to live module metadata for an offline capture. It exists for the test suite and for offline analysis of a captured sysfs; it is not a tuning option, and XFS features are not inspected. A capture cannot run its own `rasdaemon --version`, so `KC_RASDAEMON_VERSION` (for example `1.0.0`) gives the `rasdaemon` profile the release installed on the captured host.
 
 Important limitation:
 
@@ -1248,27 +1247,35 @@ scripts/diffconfig old.config new.config
 The script targets Linux 6.12 and newer. Every symbol goes through a presence check
 against the target Kconfig definitions, so profile symbols that do not exist in a given tree are skipped.
 Explicit unsupported requests are reported and rejected in strict mode. The fixed symbol lists keep names that still exist in 6.12 LTS but were
-removed later, annotated in the script with the removal version:
+removed later:
 
 | Symbol | Last version | Replacement / note |
 | --- | --- | --- |
-| `USELIB` | 6.14 | none (syscall removed) |
+| `CRC32_SLICEBY8`, `CRC32_SLICEBY4`, `CRC32_SARWATE`, `CRC32_BIT` | 6.13 | `CRC_OPTIMIZATIONS` |
+| `CRYPTO_CRC32C_INTEL`, `CRYPTO_CRCT10DIF_PCLMUL` | 6.13 | `CRC_OPTIMIZATIONS` |
 | `LIBCRC32C` | 6.14 | `CRC32`, promptless and selected by `CEPH_LIB` |
 | `SCHED_DEBUG` | 6.14 | always on since 6.15 |
+| `USELIB` | 6.15 | none (syscall removed) |
 | `IP_DCCP` | 6.15 | none (protocol removed) |
+| `CRYPTO_SHA256_SSSE3` | 6.15 | the SHA-256 library picks the fastest code itself |
+| `CRYPTO_SHA1_SSSE3`, `CRYPTO_SHA512_SSSE3` | 6.16 | the SHA libraries pick the fastest code themselves |
 | `CRYPTO_CURVE25519` | 6.17 | `CRYPTO_LIB_CURVE25519`, promptless and selected by `WIREGUARD` |
+| `CRYPTO_POLYVAL`, `CRYPTO_POLYVAL_CLMUL_NI` | 6.18 | none (moved to the crypto library) |
 | `NFS_V4_1` | 6.19 | folded into `NFS_V4`; `NFS_V4_2` remains |
-| `ATALK`, `CAIF`, `HAMRADIO`, `NF_CT_PROTO_UDPLITE`, `X86_RDC321X` | 7.0 | none (subsystems removed) |
 | `FB_HYPERV` | 6.19 | `DRM_HYPERV` (the `hyperv` host type keeps whichever exists) |
-| `HYPERV_IOMMU` | 7.0 | built unconditionally with `HYPERV` |
-| `RANDOM_KMALLOC_CACHES` | 7.0 | `KMALLOC_PARTITION_CACHES` / `_RANDOM` / `_TYPED` |
+| `SLUB_CPU_PARTIAL` | 6.19 | none (slab sheaves replace per-CPU partial slabs) |
+| `CAIF`, `HAMRADIO`, `NF_CT_PROTO_UDPLITE` | 7.0 | none (subsystems removed) |
+| `CRYPTO_GHASH`, `CRYPTO_GHASH_CLMUL_NI_INTEL` | 7.0 | none (moved to the crypto library) |
+| `ATALK`, `X86_RDC321X` | 7.1 | none (subsystems removed) |
+| `HYPERV_IOMMU` | 7.1 | built unconditionally with `HYPERV` |
+| `RANDOM_KMALLOC_CACHES` | 7.1 | `KMALLOC_PARTITION_CACHES` / `_RANDOM` / `_TYPED` |
 | `HAVE_PREEMPT_DYNAMIC` | 7.3 | `ARCH_HAS_PREEMPT_LAZY` gates `PREEMPT_DYNAMIC` from 7.4 |
 
-Symbols the script uses that only exist in newer trees (`NO_PAGE_MAPCOUNT` and
-`DETECT_HUNG_TASK_BLOCKER` 6.15+, `X86_NATIVE_CPU` 6.16+, `NETFILTER_XTABLES_LEGACY`
-6.17+, `PERSISTENT_HUGE_ZERO_FOLIO` and `CRC_OPTIMIZATIONS` 6.18+, `TRANSPARENT_HUGEPAGE_SHMEM_HUGE_*` 6.19+, `RSEQ_SLICE_EXTENSION` 7.0+, `SCHED_CACHE`,
-`NUMA_MIGRATION` and `KMALLOC_PARTITION_*` 7.2+) are no-ops on older kernels; conversely,
-`SLUB_CPU_PARTIAL` is tuned on 6.12–6.18 LTS trees and skipped automatically on 7.2+ trees where slab sheaves replaced per-CPU partial slabs.
+Symbols that only exist in newer trees are no-ops on older kernels: among others,
+`PREEMPT_LAZY` 6.13+, `CRC_OPTIMIZATIONS` 6.14+, `NO_PAGE_MAPCOUNT` and `DETECT_HUNG_TASK_BLOCKER` 6.15+,
+`X86_NATIVE_CPU` 6.16+, `NETFILTER_XTABLES_LEGACY` 6.17+, `PERSISTENT_HUGE_ZERO_FOLIO` 6.18+,
+`TRANSPARENT_HUGEPAGE_SHMEM_HUGE_*` 6.19+, `RSEQ_SLICE_EXTENSION` 7.0+, `NUMA_MIGRATION` 7.1+,
+`SCHED_CACHE` and `KMALLOC_PARTITION_*` 7.2+.
 
 ### HugeTLB vmemmap optimization before 7.2
 
@@ -1341,7 +1348,7 @@ functional tests of mounts, contents, links and xattrs.
 - `PRUNE_LEGACY` may remove compatibility features you still depend on.
 - `PRUNE_SANITIZERS`, `PRUNE_COVERAGE`, and `PRUNE_FAULT_INJECTION` remove test-oriented instrumentation.
 - `PRUNE_DANGEROUS` removes edge-case options that upstream Kconfig labels as dangerous or unsafe, such as late microcode loading or risky device/debug paths.
-- `PRUNE_UNUSED_MODULES` uses a host/runtime heuristic. It only auto-disables modules that fail to load or do not stay initialized during probing; modules that are merely unused but loadable are reported and kept.
+- `PRUNE_UNUSED_MODULES` uses a host/runtime heuristic. It only auto-disables modules that fail to load or do not stay initialized during probing; modules that are merely unused but loadable are kept.
 - Application profiles enable common requirements, not every optional kernel feature that a project can use.
 - `HOST_TYPE` and `APPLICATIONS` can re-enable symbols after broader pruning phases.
 - Profiles preserve symbols that the baseline builds as modules (`=m`), including drivers that load firmware from the root filesystem (`amdgpu`, `iwlwifi`). Explicit built-in requests such as `--enable-symbols` or `--zram=builtin` take precedence.

@@ -1,5 +1,6 @@
 """Optional discovery regressions against local Kconfig reference snapshots."""
 
+import ast
 import functools
 import os
 import re
@@ -132,6 +133,20 @@ class SnapshotTests(unittest.TestCase):
                 hardening = self.discover(snapshot, "hardening", arch="x86")
                 self.assertFalse({"INIT_STACK_NONE", "RANDSTRUCT_NONE"} & hardening)
                 self.assertTrue({"INIT_STACK_ALL_ZERO", "RANDSTRUCT_FULL"} <= hardening)
+
+    def test_readme_lists_the_symbols_removed_after_the_oldest_release(self):
+        oldest, *_, newest = [metadata(snapshot, "x86").defined for snapshot in sorted(SNAPSHOTS, key=release)]
+        # A string made only of names is a list of symbols, not a message.
+        used = {
+            name
+            for node in ast.walk(ast.parse(SCRIPT.read_text()))
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            if re.fullmatch(r"[A-Z0-9_]+(\s+[A-Z0-9_]+)*", node.value.strip())
+            for name in node.value.split()
+        }
+        table = (SCRIPT.parent / "README.md").read_text().partition("| Symbol | Last version |")[2].partition("\n\n")[0]
+        listed = {name for row in table.splitlines() for name in re.findall(r"`(\w+)`", row[2:].partition("|")[0])}
+        self.assertEqual((used & oldest) - newest - listed, set())
 
     def test_new_72_controls_are_discovered(self):
         snapshots = [snapshot for snapshot in SNAPSHOTS if release(snapshot) >= (7, 2)]
