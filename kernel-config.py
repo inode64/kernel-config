@@ -5648,10 +5648,15 @@ class KernelConfig:
                 self.if_unset(" ".join(optional))
                 self.refresh()
             self.enable(names)
+        opened = any(self.types.get(sym) == "bool" and not self.enabled(sym) for sym in loadable)
         for sym in sorted(loadable):
             self.loadable(sym, modules[sym])
             # Like any other profile request, a module is enough where a dependency is one.
             self.exact.discard(sym)
+        if opened:
+            # A parent turned on here gives its pruned children their defaults back.
+            self.refresh()
+            self.reassert(set(names.split()).union(loadable))
 
     def configure(self):
         """Restore application requirements after pruning, then honor explicit overrides."""

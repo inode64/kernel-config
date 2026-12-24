@@ -67,6 +67,15 @@ for sym in os.environ.get("REMOVE_SYMBOLS", "").split():
              if not line.startswith("CONFIG_" + sym + "=")
              and line != "# CONFIG_" + sym + " is not set"]
     p.write_text("\n".join(lines) + "\n")
+for pair in os.environ.get("DEFAULT_ON", "").split():
+    # CHILD:PARENT, a child with "default y" that only exists while its parent is on.
+    child, parent = pair.split(":")
+    lines = p.read_text().splitlines()
+    if "CONFIG_" + parent + "=y" not in lines:
+        lines = [line for line in lines if "CONFIG_" + child not in line.replace("=", " ").split()]
+    elif not any("CONFIG_" + child in line.replace("=", " ").split() for line in lines):
+        lines.append("CONFIG_" + child + "=y")
+    p.write_text("\n".join(lines) + "\n")
 for sym in os.environ.get("LIMIT_TO_MODULE", "").split():
     # A tristate whose dependency is a module cannot be built in.
     p.write_text(p.read_text().replace("CONFIG_" + sym + "=y\n", "CONFIG_" + sym + "=m\n"))
@@ -3209,6 +3218,20 @@ config HID_LED
         self.assert_success(self.run_script("--strict", "--applications=docker"))
         for symbol in (*parents, "BRIDGE_NETFILTER", "CGROUP_BPF"):
             self.assert_symbol(symbol, "y")
+
+    def test_a_pruned_child_stays_off_when_an_application_turns_its_parent_on(self):
+        # Turning IP_SET on runs olddefconfig, which forgets the pruned child while its parent is still off.
+        self.add_symbols("IP_SET", "NETFILTER_ADVANCED", "NF_CT_PROTO_UDPLITE")
+        self.set_baseline_symbols(IP_SET="n", NETFILTER_ADVANCED="n", NF_CT_PROTO_UDPLITE="n")
+        result = self.run_script(
+            "--strict",
+            "--prune-legacy",
+            "--applications=firehol",
+            env={"DEFAULT_ON": "NF_CT_PROTO_UDPLITE:NETFILTER_ADVANCED"},
+        )
+        self.assert_success(result)
+        self.assert_symbol("NETFILTER_ADVANCED", "y")
+        self.assert_symbol("NF_CT_PROTO_UDPLITE", "n")
 
     def test_rasdaemon_needs_no_default_tracer_when_another_one_is_on(self):
         env = self.make_host_root(cpuinfo=self.INTEL_CPUINFO)
