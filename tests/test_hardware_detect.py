@@ -62,6 +62,8 @@ class HardwareTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.host = Host(self.root)
+        # A kernel tree without sources: a test that needs them writes its own.
+        self.srcdir = self.root / "linux"
 
     def write(self, path, value):
         target = self.root / path.lstrip("/")
@@ -74,7 +76,7 @@ class HardwareTests(unittest.TestCase):
         destination.symlink_to(target)
 
     def facts(self):
-        return {(kind, name) for kind, name, _ in discover(self.host)}
+        return {(kind, name) for kind, name, _ in discover(self.host, self.srcdir)}
 
     def test_serio_bus_requests_the_serial_input_parent(self):
         self.link("sys/bus/serio/devices/serio0/driver", "/sys/bus/serio/drivers/serio_raw")
@@ -291,7 +293,7 @@ class HardwareTests(unittest.TestCase):
         self.write("sys/devices/nic/class", "0x020000\n")
         self.link("sys/devices/nic/driver", "/sys/bus/pci/drivers/test_net")
         self.link("sys/bus/pci/drivers/test_net/module", "/sys/module/test_net")
-        facts = discover(self.host)
+        facts = discover(self.host, self.srcdir)
         self.assertEqual(sum(kind == "module" and name == "test_net" for kind, name, _ in facts), 1)
         self.assertIn(("symbol", "NETDEVICES"), self.facts())
         self.assertEqual(self.host.path("/../../etc/passwd"), self.root / "etc/passwd")
@@ -307,9 +309,9 @@ class HardwareTests(unittest.TestCase):
             self.assertIn(("symbol", name), facts)
 
     def test_empty_capture_does_not_read_live_host(self):
-        self.assertEqual(discover(self.host), [])
+        self.assertEqual(discover(self.host, self.srcdir), [])
         self.write("sys/class/drm/version", "drm 1.1.0\n")
-        self.assertEqual(discover(self.host), [])
+        self.assertEqual(discover(self.host, self.srcdir), [])
 
     def ahci(self, name="0000:00:17.0", *, bound=True):
         path = f"/sys/devices/pci0000:00/{name}"
@@ -382,7 +384,7 @@ class HardwareTests(unittest.TestCase):
         device = used + "/ata1/host0/target0:0:0/0:0:0:0/block/sda"
         self.write(device + "/dev", "8:0\n")
         self.link("/sys/class/block/sda", device)
-        facts = discover(self.host)
+        facts = discover(self.host, self.srcdir)
         evidence = [e for kind, name, e in facts if name in ("SATA_AHCI", "ahci")]
         self.assertTrue(evidence)
         self.assertTrue(all(used in e and empty not in e for e in evidence))
@@ -522,7 +524,7 @@ class HardwareTests(unittest.TestCase):
         # Repeated CPU ambiguous notices collapse to a single entry.
         for cpu in range(4):
             self.write(f"sys/bus/cpu/devices/cpu{cpu}/modalias", "cpu:x86test\n")
-        facts = discover(self.host)
+        facts = discover(self.host, self.srcdir)
         pairs = {(k, v) for k, v, _ in facts}
         for fact in (
             ("module", "tpm_crb"),
@@ -536,7 +538,7 @@ class HardwareTests(unittest.TestCase):
         # modalias pairs ACPI0010 with PNP0A05/PNP0A06.
         self.write("sys/bus/acpi/devices/ACPI0010:00/modalias", "acpi:ACPI0010:PNP0A05:\n")
         self.write("sys/bus/acpi/devices/PNP0A06:00/modalias", "acpi:PNP0A06:\n")
-        facts = discover(self.host)
+        facts = discover(self.host, self.srcdir)
         pairs = {(k, v) for k, v, _ in facts}
         self.assertNotIn(("notice", "unresolved-alias"), pairs)
         ambiguous = [e for k, v, e in facts if (k, v) == ("notice", "ambiguous-alias")]
@@ -597,7 +599,7 @@ class HardwareTests(unittest.TestCase):
         # Disabled ACPI battery (status=0) must be skipped.
         self.write("sys/bus/acpi/devices/PNP0C0A:01/status", "0\n")
         self.write("sys/bus/acpi/devices/PNP0C0A:01/modalias", "acpi:PNP0C0A:\n")
-        raw = discover(Host(self.root))
+        raw = discover(Host(self.root), self.srcdir)
         facts = {(kind, value) for kind, value, _ in raw}
         for sym in ("POWERCAP", "PCI", "THERMAL", "ACPI", "ACPI_PROCESSOR", "INPUT"):
             self.assertIn(("symbol", sym), facts)
@@ -617,9 +619,8 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(sum(1 for kind, value, _ in raw if (kind, value) == ("modsymbol", "ACPI_BATTERY")), 1)
 
     def test_kernel_source_fallback_resolves_unbound_acpi_i2c_wmi_and_dmi_hwmon(self):
-        srcdir = self.root / "linux"
         # Composite ACPI driver (i2c-designware-platdrv.o -> i2c-designware-platform.o)
-        i2c_dir = srcdir / "drivers/i2c/busses"
+        i2c_dir = self.srcdir / "drivers/i2c/busses"
         i2c_dir.mkdir(parents=True)
         (i2c_dir / "Makefile").write_text(
             "obj-$(CONFIG_I2C_DESIGNWARE_PLATFORM) += i2c-designware-platform.o\n"
@@ -630,7 +631,7 @@ class HardwareTests(unittest.TestCase):
             "MODULE_DEVICE_TABLE(acpi, dw_i2c_acpi_match);\n"
         )
         # Direct ACPI GPIO driver
-        gpio_dir = srcdir / "drivers/gpio"
+        gpio_dir = self.srcdir / "drivers/gpio"
         gpio_dir.mkdir(parents=True)
         (gpio_dir / "Makefile").write_text("obj-$(CONFIG_GPIO_AMDPT) += gpio-amdpt.o\n")
         (gpio_dir / "gpio-amdpt.c").write_text(
@@ -638,7 +639,7 @@ class HardwareTests(unittest.TestCase):
             "MODULE_DEVICE_TABLE(acpi, pt_gpio_acpi_match);\n"
         )
         # Unbound I2C sensor + DMI board hwmon table
-        hwmon_dir = srcdir / "drivers/hwmon"
+        hwmon_dir = self.srcdir / "drivers/hwmon"
         hwmon_dir.mkdir(parents=True)
         (hwmon_dir / "Makefile").write_text(
             "obj-$(CONFIG_SENSORS_LM75) += lm75.o\n"
@@ -659,7 +660,7 @@ class HardwareTests(unittest.TestCase):
             'static const char *const boards[] = { "PRIME X670-P WIFI" };\n/* checked via DMI_BOARD_NAME */\n'
         )
         # WMI single match + WMI ambiguous match
-        wmi_dir = srcdir / "drivers/platform/x86"
+        wmi_dir = self.srcdir / "drivers/platform/x86"
         wmi_dir.mkdir(parents=True)
         (wmi_dir / "Makefile").write_text(
             "obj-$(CONFIG_WMI_BMOF) += wmi-bmof.o\n"
@@ -687,7 +688,7 @@ class HardwareTests(unittest.TestCase):
         self.write("sys/bus/platform/devices/no-such/modalias", "of:Nno-suchTno-such\n")
         self.write("sys/class/dmi/id/board_name", "PRIME X670-P WIFI\n")
 
-        raw = discover(Host(self.root), kernel_srcdir=srcdir)
+        raw = discover(Host(self.root), self.srcdir)
         facts = {(kind, value) for kind, value, _ in raw}
         for mod in ("i2c_designware_platform", "gpio_amdpt", "lm75", "hp_wmi_sensors", "nct6775"):
             self.assertIn(("module", mod), facts)
@@ -703,8 +704,7 @@ class HardwareTests(unittest.TestCase):
         self.assertIn("of:Nno-suchTno-such", unresolved[0])
 
     def test_wmi_driver_gated_by_a_dmi_table_needs_a_listed_board(self):
-        srcdir = self.root / "linux"
-        hwmon = srcdir / "drivers/hwmon"
+        hwmon = self.srcdir / "drivers/hwmon"
         hwmon.mkdir(parents=True)
         (hwmon / "Makefile").write_text("obj-$(CONFIG_SENSORS_ASUS_WMI) += asus_wmi_sensors.o\n")
         # Reduced from drivers/hwmon/asus_wmi_sensors.c: the vendor string lives in
@@ -733,7 +733,7 @@ class HardwareTests(unittest.TestCase):
         self.write("sys/class/dmi/id/sys_vendor", "ASUS\n")
 
         def discovered():
-            raw = discover(Host(self.root), kernel_srcdir=srcdir)
+            raw = discover(Host(self.root), self.srcdir)
             notices = [ev for kind, value, ev in raw if (kind, value) == ("notice", "dmi-gated")]
             return {(kind, value) for kind, value, _ in raw}, notices
 
@@ -766,15 +766,14 @@ class HardwareTests(unittest.TestCase):
         self.assertIn(("module", "asus_wmi_sensors"), facts)
 
     def test_acpi_gpio_controllers_need_a_firmware_connection(self):
-        srcdir = self.root / "linux"
-        pinctrl = srcdir / "drivers/pinctrl"
+        pinctrl = self.srcdir / "drivers/pinctrl"
         pinctrl.mkdir(parents=True)
         (pinctrl / "Makefile").write_text("obj-$(CONFIG_PINCTRL_AMD) += pinctrl-amd.o\n")
         (pinctrl / "pinctrl-amd.c").write_text(
             'static const struct acpi_device_id amd_gpio_acpi_match[] = { { "AMDI0030", 0 }, {} };\n'
             "MODULE_DEVICE_TABLE(acpi, amd_gpio_acpi_match);\n"
         )
-        gpio = srcdir / "drivers/gpio"
+        gpio = self.srcdir / "drivers/gpio"
         gpio.mkdir(parents=True)
         (gpio / "Makefile").write_text("obj-$(CONFIG_GPIO_AMDPT) += gpio-amdpt.o\n")
         (gpio / "gpio-amdpt.c").write_text(
@@ -807,7 +806,7 @@ class HardwareTests(unittest.TestCase):
         (tables / "SSDT1").write_bytes(b"SSDT" + bytes(32) + gpio_resource("^GPIO", kind=1))
 
         def discovered():
-            raw = discover(Host(self.root), kernel_srcdir=srcdir)
+            raw = discover(Host(self.root), self.srcdir)
             notices = [ev for kind, value, ev in raw if (kind, value) == ("notice", "gpio-unconnected")]
             return {(kind, value) for kind, value, _ in raw}, notices
 
@@ -837,8 +836,7 @@ class HardwareTests(unittest.TestCase):
         self.assertIn(("module", "gpio_amdpt"), facts)
 
     def test_platform_devices_enable_real_drivers_and_skip_synthetic_ones(self):
-        srcdir = self.root / "linux"
-        gpio = srcdir / "drivers/gpio"
+        gpio = self.srcdir / "drivers/gpio"
         gpio.mkdir(parents=True)
         (gpio / "Makefile").write_text("obj-$(CONFIG_GPIO_CROS_EC) += gpio-cros-ec.o\n")
         (gpio / "Kconfig").write_text(
@@ -849,7 +847,7 @@ class HardwareTests(unittest.TestCase):
             '    { .name = "cros-ec-gpio" }, {} };\n'
             "MODULE_DEVICE_TABLE(platform, cros_ec_gpio_id);\n"
         )
-        power = srcdir / "drivers/power/supply"
+        power = self.srcdir / "drivers/power/supply"
         power.mkdir(parents=True)
         (power / "Makefile").write_text("obj-$(CONFIG_CHARGER_CROS_CONTROL) += cros_charge-control.o\n")
         (power / "Kconfig").write_text(
@@ -861,7 +859,7 @@ class HardwareTests(unittest.TestCase):
             '    { .name = "cros-charge-control" }, {} };\n'
             "MODULE_DEVICE_TABLE(platform, cros_chctl_id);\n"
         )
-        debug = srcdir / "drivers/platform/chrome"
+        debug = self.srcdir / "drivers/platform/chrome"
         debug.mkdir(parents=True)
         (debug / "Makefile").write_text("obj-$(CONFIG_CROS_EC_DEBUGFS) += cros_ec_debugfs.o\n")
         (debug / "Kconfig").write_text(
@@ -874,20 +872,20 @@ class HardwareTests(unittest.TestCase):
             "    { .name = DRV_NAME }, {} };\n"
             "MODULE_DEVICE_TABLE(platform, cros_ec_debugfs_id);\n"
         )
-        rtc = srcdir / "drivers/rtc"
+        rtc = self.srcdir / "drivers/rtc"
         rtc.mkdir(parents=True)
         (rtc / "Makefile").write_text("obj-$(CONFIG_RTC_DRV_EFI) += rtc-efi.o\n")
         (rtc / "Kconfig").write_text(
             'config RTC_DRV_EFI\n\ttristate "EFI RTC"\n\tdepends on EFI && !X86\n\thelp\n\t  RTC.\n'
         )
         (rtc / "rtc-efi.c").write_text('MODULE_ALIAS("platform:rtc-efi");\n')
-        speaker = srcdir / "drivers/input/misc"
+        speaker = self.srcdir / "drivers/input/misc"
         speaker.mkdir(parents=True)
         (speaker / "Makefile").write_text(
             "obj-$(CONFIG_INPUT_PCSPKR) += pcspkr.o\nobj-$(CONFIG_INPUT_OTHER) += other.o\n"
         )
         (speaker / "pcspkr.c").write_text('MODULE_ALIAS("platform:pcspkr");\n')
-        (srcdir / "sound/drivers/pcsp").mkdir(parents=True)
+        (self.srcdir / "sound/drivers/pcsp").mkdir(parents=True)
         # The ALSA driver is outside the platform scan; the synthetic device
         # must not be matched even when the input alias is present.
 
@@ -902,7 +900,7 @@ class HardwareTests(unittest.TestCase):
         self.write("sys/bus/platform/devices/AMDI0104:00/modalias", "acpi:AMDI0104:\n")
         self.link("sys/bus/platform/devices/AMDI0104:00/driver/module", "/sys/module/amd_hfi")
 
-        raw = discover(Host(self.root), kernel_srcdir=srcdir)
+        raw = discover(Host(self.root), self.srcdir)
         facts = {(kind, value) for kind, value, _ in raw}
         self.assertIn(("modsymbol", "INPUT_PCSPKR"), facts)
         self.assertIn(("symbol", "INPUT"), facts)
@@ -918,8 +916,7 @@ class HardwareTests(unittest.TestCase):
         self.assertFalse(any("pcspkr" in ev or "amd_hfi" in ev for _, ev in notices))
 
     def test_acpi_buttons_and_designware_uarts_resolve_from_sources(self):
-        srcdir = self.root / "linux"
-        input_dir = srcdir / "drivers/input/misc"
+        input_dir = self.srcdir / "drivers/input/misc"
         input_dir.mkdir(parents=True)
         (input_dir / "Makefile").write_text("obj-$(CONFIG_INPUT_SOC_BUTTON_ARRAY) += soc_button_array.o\n")
         (input_dir / "soc_button_array.c").write_text(
@@ -930,7 +927,7 @@ class HardwareTests(unittest.TestCase):
         (input_dir / "soc_button_array.mod.c").write_text(
             'MODULE_ALIAS("acpi*:ACPI0011:*");\nMODULE_DEVICE_TABLE(acpi, soc_button_acpi_match);\n'
         )
-        serial_dir = srcdir / "drivers/tty/serial/8250"
+        serial_dir = self.srcdir / "drivers/tty/serial/8250"
         serial_dir.mkdir(parents=True)
         (serial_dir / "Makefile").write_text("obj-$(CONFIG_SERIAL_8250_DW) += 8250_dw.o\n")
         (serial_dir / "8250_dw.c").write_text(
@@ -938,7 +935,7 @@ class HardwareTests(unittest.TestCase):
             '    { "AMDI0020", 0 }, { "AMDI0022", 0 }, {} };\n'
             "MODULE_DEVICE_TABLE(acpi, dw8250_acpi_match);\n"
         )
-        apd = srcdir / "drivers/acpi/acpi_apd.c"
+        apd = self.srcdir / "drivers/acpi/acpi_apd.c"
         apd.parent.mkdir(parents=True)
         apd.write_text(
             "#if defined(CONFIG_X86_AMD_PLATFORM_DEVICE) || defined(CONFIG_ARM64)\n"
@@ -965,7 +962,7 @@ class HardwareTests(unittest.TestCase):
         self.write("sys/bus/acpi/devices/APMC0D0F:00/status", "15\n")
         self.write("sys/bus/acpi/devices/APMC0D0F:00/modalias", "acpi:APMC0D0F:\n")
 
-        raw = discover(Host(self.root), kernel_srcdir=srcdir)
+        raw = discover(Host(self.root), self.srcdir)
         facts = {(kind, value) for kind, value, _ in raw}
         self.assertIn(("module", "soc_button_array"), facts)
         self.assertIn(("module", "8250_dw"), facts)
@@ -977,15 +974,14 @@ class HardwareTests(unittest.TestCase):
         self.assertNotIn(("module", "soc_button_array_mod"), facts)
 
     def test_missing_target_drivers_are_unsupported_and_present_ones_match(self):
-        srcdir = self.root / "linux"
-        pci = srcdir / "drivers/pci"
+        pci = self.srcdir / "drivers/pci"
         pci.mkdir(parents=True)
         (pci / "Makefile").write_text("obj-$(CONFIG_LPC_ICH) += lpc_ich.o\n")
         (pci / "lpc_ich.c").write_text(
             "static const struct pci_device_id lpc_ich_ids[] = {\n"
             "    { 0x8086, 0x1e55, PCI_ANY_ID, PCI_ANY_ID, 0, 0, 0 }, {} };\n"
         )
-        usb = srcdir / "drivers/usb/misc"
+        usb = self.srcdir / "drivers/usb/misc"
         usb.mkdir(parents=True)
         (usb / "Makefile").write_text("obj-$(CONFIG_USB_BILLBOARD) += billboard.o\n")
         (usb / "billboard.c").write_text(
@@ -1008,7 +1004,7 @@ class HardwareTests(unittest.TestCase):
         self.write("sys/bus/usb/devices/3-4.1:1.0/modalias", "usb:v27C6p609Cd0100dcEFdsc00dp00icFFisc00ip00in00\n")
         self.write("sys/bus/usb/devices/3-1:1.0/modalias", "usb:v32ACp0003d0000dc00dsc00dp00ic11isc00ip00in00\n")
 
-        raw = discover(Host(self.root), kernel_srcdir=srcdir)
+        raw = discover(Host(self.root), self.srcdir)
         modules = {value for kind, value, _ in raw if kind == "module"}
         unsupported = [ev for kind, value, ev in raw if (kind, value) == ("notice", "unsupported")]
         unresolved = [ev for kind, value, ev in raw if (kind, value) == ("notice", "unresolved-alias")]
@@ -1021,14 +1017,7 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(len(unresolved), 1)
         self.assertIn("of:Nno-suchTno-such", unresolved[0])
 
-        bare = discover(Host(self.root))
-        bare_unsupported = [ev for kind, value, ev in bare if (kind, value) == ("notice", "unsupported")]
-        bare_unresolved = [ev for kind, value, ev in bare if (kind, value) == ("notice", "unresolved-alias")]
-        self.assertEqual(bare_unsupported, [])
-        self.assertTrue(any("MSFT0201" in ev for ev in bare_unresolved))
-
     def test_ids_named_outside_the_scanned_tables_are_not_unsupported(self):
-        srcdir = self.root / "linux"
         # Ids reached through header macros, enums or drivers outside the
         # scanned directories: i915's INTEL_*_IDS, mei's MEI_DEV_ID_*,
         # intel_pch_thermal's enum, coretemp's DRVNAME and acpi_video's HID.
@@ -1045,8 +1034,8 @@ class HardwareTests(unittest.TestCase):
             ("drivers/hwmon/coretemp.c", '#define DRVNAME "coretemp"\n'),
             ("drivers/acpi/acpi_video.c", '#define ACPI_VIDEO_HID "LNXVIDEO"\n'),
         ):
-            (srcdir / rel).parent.mkdir(parents=True, exist_ok=True)
-            (srcdir / rel).write_text(text)
+            (self.srcdir / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.srcdir / rel).write_text(text)
         self.write(
             "sys/bus/pci/devices/0000:00:02.0/modalias", "pci:v00008086d0000191Dsv000015D9sd00000884bc03sc80i00\n"
         )
@@ -1065,7 +1054,7 @@ class HardwareTests(unittest.TestCase):
         self.write("sys/bus/acpi/devices/PNP0C04:00/modalias", "acpi:PNP0C04:\n")
         self.write("sys/bus/platform/devices/no-widget/modalias", "platform:no-widget\n")
 
-        raw = discover(Host(self.root), kernel_srcdir=srcdir)
+        raw = discover(Host(self.root), self.srcdir)
         unsupported = [ev for kind, value, ev in raw if (kind, value) == ("notice", "unsupported")]
         unresolved = [ev for kind, value, ev in raw if (kind, value) == ("notice", "unresolved-alias")]
         for ident in ("191D", "A13A", "A131", "platform:coretemp", "LNXVIDEO"):

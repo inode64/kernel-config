@@ -2144,9 +2144,9 @@ def _is_structural_acpi_modalias(modalias):
     return bool(ids) and all(item in STRUCTURAL_ACPI_IDS for item in ids)
 
 
-def discover(host, kernel_srcdir=None):
+def discover(host, kernel_srcdir):
     aliases = Aliases(host)
-    source_resolver = SourceResolver(kernel_srcdir) if kernel_srcdir else None
+    source_resolver = SourceResolver(kernel_srcdir)
     facts = set()
     devices = defaultdict(set)
     seen_ambiguous = set()
@@ -2178,7 +2178,7 @@ def discover(host, kernel_srcdir=None):
 
     def dmi_gated(path, module, modalias):
         """Report an unbound WMI match whose probe would reject this board."""
-        if not source_resolver or not modalias.startswith("wmi:"):
+        if not modalias.startswith("wmi:"):
             return False
         # Records the GUID's sources also when the module came from modules.alias.
         source_resolver.match_modalias(modalias)
@@ -2463,82 +2463,78 @@ def discover(host, kernel_srcdir=None):
                         or platform_name.replace("-", "_") in emitted_modules
                     ):
                         continue
-                    if source_resolver:
-                        platform_matches = source_resolver.match_platform(platform_name)
-                        if len(platform_matches) == 1:
-                            platform_module, platform_source = platform_matches[0]
-                            block = source_resolver.autoload_block(platform_source, platform_module)
-                            evidence = f"{path} (kernel source match for {modalias})"
-                            if block == "debug-only":
-                                add(
-                                    "notice",
-                                    "debug-only",
-                                    f"{evidence}: {platform_module} depends on DEBUG_FS",
-                                )
-                            elif block == "not-x86" and host_is_x86(host):
-                                add(
-                                    "notice",
-                                    "unsupported",
-                                    f"{evidence}: {platform_module} depends on !X86",
-                                )
-                            else:
-                                emit_module(platform_module, evidence)
-                            continue
-                        if len(platform_matches) > 1:
-                            names = " ".join(module for module, _ in platform_matches)
-                            key = (
-                                modalias,
-                                tuple(module for module, _ in platform_matches),
+                    platform_matches = source_resolver.match_platform(platform_name)
+                    if len(platform_matches) == 1:
+                        platform_module, platform_source = platform_matches[0]
+                        block = source_resolver.autoload_block(platform_source, platform_module)
+                        evidence = f"{path} (kernel source match for {modalias})"
+                        if block == "debug-only":
+                            add(
+                                "notice",
+                                "debug-only",
+                                f"{evidence}: {platform_module} depends on DEBUG_FS",
                             )
-                            if key not in seen_ambiguous:
-                                seen_ambiguous.add(key)
-                                add(
-                                    "notice",
-                                    "ambiguous-source-match",
-                                    f"{path}: {modalias} -> {names}",
-                                )
-                            continue
-                        if modalias not in seen_unresolved:
-                            seen_unresolved.add(modalias)
-                            unsupported.append((path, modalias))
+                        elif block == "not-x86" and host_is_x86(host):
+                            add(
+                                "notice",
+                                "unsupported",
+                                f"{evidence}: {platform_module} depends on !X86",
+                            )
+                        else:
+                            emit_module(platform_module, evidence)
                         continue
-                if source_resolver:
-                    src_matches = source_resolver.match_modalias(modalias)
-                    if len(src_matches) == 1:
-                        if dmi_gated(path, src_matches[0], modalias) or gpio_unconnected(
-                            path, src_matches[0], modalias
-                        ):
-                            continue
-                        emit_module(
-                            src_matches[0],
-                            f"{path} (kernel source match for {modalias})",
+                    if len(platform_matches) > 1:
+                        names = " ".join(module for module, _ in platform_matches)
+                        key = (
+                            modalias,
+                            tuple(module for module, _ in platform_matches),
                         )
-                        if modalias.startswith("acpi:"):
-                            hid = next((part for part in modalias[5:].split(":") if part), "")
-                            if hid in source_resolver.apd_x86_ids():
-                                symbols(
-                                    ("X86_AMD_PLATFORM_DEVICE",),
-                                    f"{path} acpi:{hid} (AMD ACPI platform device)",
-                                )
-                        continue
-                    if len(src_matches) > 1:
-                        key = (modalias, tuple(src_matches))
                         if key not in seen_ambiguous:
                             seen_ambiguous.add(key)
                             add(
                                 "notice",
                                 "ambiguous-source-match",
-                                f"{path}: {modalias} -> {' '.join(src_matches)}",
+                                f"{path}: {modalias} -> {names}",
                             )
                         continue
-                    if not src_matches and _firmware_id_searched(modalias):
-                        if modalias not in seen_unresolved:
-                            seen_unresolved.add(modalias)
-                            unsupported.append((path, modalias))
+                    if modalias not in seen_unresolved:
+                        seen_unresolved.add(modalias)
+                        unsupported.append((path, modalias))
+                    continue
+                src_matches = source_resolver.match_modalias(modalias)
+                if len(src_matches) == 1:
+                    if dmi_gated(path, src_matches[0], modalias) or gpio_unconnected(path, src_matches[0], modalias):
                         continue
-                    if PCI_MODALIAS.fullmatch(modalias) or USB_MODALIAS.fullmatch(modalias):
-                        pending_bus.append((path, modalias))
-                        continue
+                    emit_module(
+                        src_matches[0],
+                        f"{path} (kernel source match for {modalias})",
+                    )
+                    if modalias.startswith("acpi:"):
+                        hid = next((part for part in modalias[5:].split(":") if part), "")
+                        if hid in source_resolver.apd_x86_ids():
+                            symbols(
+                                ("X86_AMD_PLATFORM_DEVICE",),
+                                f"{path} acpi:{hid} (AMD ACPI platform device)",
+                            )
+                    continue
+                if len(src_matches) > 1:
+                    key = (modalias, tuple(src_matches))
+                    if key not in seen_ambiguous:
+                        seen_ambiguous.add(key)
+                        add(
+                            "notice",
+                            "ambiguous-source-match",
+                            f"{path}: {modalias} -> {' '.join(src_matches)}",
+                        )
+                    continue
+                if not src_matches and _firmware_id_searched(modalias):
+                    if modalias not in seen_unresolved:
+                        seen_unresolved.add(modalias)
+                        unsupported.append((path, modalias))
+                    continue
+                if PCI_MODALIAS.fullmatch(modalias) or USB_MODALIAS.fullmatch(modalias):
+                    pending_bus.append((path, modalias))
+                    continue
                 if modalias not in seen_unresolved:
                     seen_unresolved.add(modalias)
                     add("notice", "unresolved-alias", f"{path}: {modalias}")
@@ -2547,7 +2543,7 @@ def discover(host, kernel_srcdir=None):
                 continue
             emit_module(module, f"{path} ({'bound driver' if driver else 'modalias'})")
 
-    if source_resolver and pending_bus:
+    if pending_bus:
         first_path: dict[str, str] = {}
         for path, modalias in pending_bus:
             first_path.setdefault(modalias, path)
@@ -2566,25 +2562,24 @@ def discover(host, kernel_srcdir=None):
             else:
                 add("notice", "unresolved-alias", f"{path}: {modalias}")
 
-    if source_resolver:
-        board_name = host.read("/sys/class/dmi/id/board_name")
-        if board_name:
-            dmi_matches = source_resolver.match_dmi_hwmon(board_name)
-            if len(dmi_matches) == 1 and dmi_matches[0] not in emitted_modules:
-                emit_module(
-                    dmi_matches[0],
-                    f"/sys/class/dmi/id/board_name={board_name} (hwmon DMI table)",
+    board_name = host.read("/sys/class/dmi/id/board_name")
+    if board_name:
+        dmi_matches = source_resolver.match_dmi_hwmon(board_name)
+        if len(dmi_matches) == 1 and dmi_matches[0] not in emitted_modules:
+            emit_module(
+                dmi_matches[0],
+                f"/sys/class/dmi/id/board_name={board_name} (hwmon DMI table)",
+            )
+        elif len(dmi_matches) > 1:
+            unseen = [m for m in dmi_matches if m not in emitted_modules]
+            if unseen:
+                add(
+                    "notice",
+                    "ambiguous-source-match",
+                    f"/sys/class/dmi/id/board_name={board_name} -> {' '.join(dmi_matches)}",
                 )
-            elif len(dmi_matches) > 1:
-                unseen = [m for m in dmi_matches if m not in emitted_modules]
-                if unseen:
-                    add(
-                        "notice",
-                        "ambiguous-source-match",
-                        f"/sys/class/dmi/id/board_name={board_name} -> {' '.join(dmi_matches)}",
-                    )
 
-    if source_resolver and unsupported:
+    if unsupported:
         # The tables above only cover some directories and literal id forms;
         # an id that appears anywhere else (a header macro, an enum, a driver
         # outside those directories) may still be driven.
