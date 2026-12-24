@@ -2180,6 +2180,17 @@ def discover(host, kernel_srcdir):
             emitted_modules.add(name)
             add("builtin" if name in aliases.builtin else "module", name, evidence)
 
+    def ambiguous(path, modalias, modules):
+        key = (modalias, tuple(modules))
+        if key not in seen_ambiguous:
+            seen_ambiguous.add(key)
+            add("notice", "ambiguous-source-match", f"{path}: {modalias} -> {' '.join(modules)}")
+
+    def unnamed(path, modalias):
+        if modalias not in seen_unresolved:
+            seen_unresolved.add(modalias)
+            unsupported.append((path, modalias))
+
     dmi_identity = [host.read(f"/sys/class/dmi/id/{field}") for field in DMI_ID_FIELDS]
 
     def dmi_gated(path, module, modalias):
@@ -2490,22 +2501,9 @@ def discover(host, kernel_srcdir):
                             emit_module(platform_module, evidence)
                         continue
                     if len(platform_matches) > 1:
-                        names = " ".join(module for module, _ in platform_matches)
-                        key = (
-                            modalias,
-                            tuple(module for module, _ in platform_matches),
-                        )
-                        if key not in seen_ambiguous:
-                            seen_ambiguous.add(key)
-                            add(
-                                "notice",
-                                "ambiguous-source-match",
-                                f"{path}: {modalias} -> {names}",
-                            )
+                        ambiguous(path, modalias, [module for module, _ in platform_matches])
                         continue
-                    if modalias not in seen_unresolved:
-                        seen_unresolved.add(modalias)
-                        unsupported.append((path, modalias))
+                    unnamed(path, modalias)
                     continue
                 src_matches = source_resolver.match_modalias(modalias)
                 if len(src_matches) == 1:
@@ -2524,19 +2522,10 @@ def discover(host, kernel_srcdir):
                             )
                     continue
                 if len(src_matches) > 1:
-                    key = (modalias, tuple(src_matches))
-                    if key not in seen_ambiguous:
-                        seen_ambiguous.add(key)
-                        add(
-                            "notice",
-                            "ambiguous-source-match",
-                            f"{path}: {modalias} -> {' '.join(src_matches)}",
-                        )
+                    ambiguous(path, modalias, src_matches)
                     continue
-                if not src_matches and _firmware_id_searched(modalias):
-                    if modalias not in seen_unresolved:
-                        seen_unresolved.add(modalias)
-                        unsupported.append((path, modalias))
+                if _firmware_id_searched(modalias):
+                    unnamed(path, modalias)
                     continue
                 if PCI_MODALIAS.fullmatch(modalias) or USB_MODALIAS.fullmatch(modalias):
                     pending_bus.append((path, modalias))
@@ -2558,11 +2547,7 @@ def discover(host, kernel_srcdir):
             if status == "matched" and len(modules) == 1:
                 emit_module(modules[0], f"{path} (kernel source match for {modalias})")
             elif status == "matched":
-                add(
-                    "notice",
-                    "ambiguous-source-match",
-                    f"{path}: {modalias} -> {' '.join(modules)}",
-                )
+                ambiguous(path, modalias, modules)
             elif status == "unsupported":
                 unsupported.append((path, modalias))
             else:
@@ -5009,8 +4994,7 @@ class KernelConfig:
         if o.DMA_ENGINE_SUPPORT == "auto":
             o.DMA_ENGINE_SUPPORT = "on" if h.children("sys/class/dma") else "off"
         if o.IOMMU_SUPPORT == "auto":
-            tables = h.children("sys/firmware/acpi/tables")
-            o.IOMMU_SUPPORT = "on" if h.children("sys/class/iommu") or {"DMAR", "IVRS"}.intersection(tables) else "off"
+            o.IOMMU_SUPPORT = "on" if self.has_iommu() else "off"
         if o.NUMA_SUPPORT == "auto":
             o.NUMA_SUPPORT = "on" if self.multiple_nodes() else "off"
         if o.NR_CPUS == "auto":
@@ -5019,6 +5003,10 @@ class KernelConfig:
             raise ValueError("INITRD_COMPRESSION conflicts with INITRD_SUPPORT=off")
         if o.balancing == "on" and o.NUMA_SUPPORT == "off":
             raise ValueError("NUMA balancing=on conflicts with NUMA_SUPPORT=off")
+
+    def has_iommu(self):
+        tables = self.host.children("sys/firmware/acpi/tables")
+        return bool(self.host.children("sys/class/iommu") or {"DMAR", "IVRS"}.intersection(tables))
 
     def has_flag(self, flag, absent=False):
         return bool(self.flags) and all(flags and (flag in flags) != absent for flags in self.flags)
@@ -5997,7 +5985,7 @@ class KernelConfig:
                 add(sym, "detected TPM transport")
         tables = h.children("sys/firmware/acpi/tables")
         units = h.children("sys/class/iommu")
-        if units or {"DMAR", "IVRS"}.intersection(tables):
+        if self.has_iommu():
             add("IOMMU_SUPPORT", "IOMMU detected")
         if "DMAR" in tables or any(h.path(f"sys/class/iommu/{u}/intel-iommu").exists() for u in units):
             add("INTEL_IOMMU", "Intel VT-d unit or DMAR table")

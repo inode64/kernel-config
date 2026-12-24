@@ -87,8 +87,16 @@ class KernelIntegrationTests(unittest.TestCase):
     def assert_success(self, result):
         self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-8000:])
 
+    def assert_repeat_changes_nothing(self, *args):
+        before = self.config.read_bytes()
+        self.assert_success(self.run_script(*args))
+        self.assertEqual(self.config.read_bytes(), before)
+
+    def values(self):
+        return dict(re.findall(r"^CONFIG_(\w+)=(.*)$", self.config.read_text(), re.M))
+
     def assert_values(self, **values):
-        config = dict(re.findall(r"^CONFIG_(\w+)=(.*)$", self.config.read_text(), re.M))
+        config = self.values()
         for symbol, value in values.items():
             self.assertEqual(config.get(symbol, "n"), value, symbol)
 
@@ -254,9 +262,7 @@ class KernelIntegrationTests(unittest.TestCase):
             DEFAULT_NET_SCH='"fq"',
             IO_URING="y",
         )
-        before = self.config.read_bytes()
-        self.assert_success(self.run_script(*args))
-        self.assertEqual(self.config.read_bytes(), before)
+        self.assert_repeat_changes_nothing(*args)
 
     def test_real_default_qdisc_from_disabled_net_sched_and_fq_pie(self):
         self.prepare_baseline(NET_SCHED="n")
@@ -324,9 +330,7 @@ class KernelIntegrationTests(unittest.TestCase):
                     RCU_NOCB_CPU=offload,
                     RCU_NOCB_CPU_CB_BOOST=rt,
                 )
-                before = self.config.read_bytes()
-                self.assert_success(self.run_script(*args))
-                self.assertEqual(self.config.read_bytes(), before)
+                self.assert_repeat_changes_nothing(*args)
 
     def test_real_realtime_rcu_respects_explicit_and_protected_boost(self):
         for override in ("--disable-symbols=RCU_BOOST", "--protected-config-symbols=RCU_BOOST"):
@@ -364,12 +368,8 @@ class KernelIntegrationTests(unittest.TestCase):
             NF_TABLES_INET="y",
         )
         # warp needs nf_tables and nft_reject_inet, built-in or modular.
-        config = dict(re.findall(r"^CONFIG_(\w+)=(.*)$", self.config.read_text(), re.M))
-        for symbol in ("NF_TABLES", "NFT_REJECT", "NFT_REJECT_INET"):
-            self.assertIn(config.get(symbol, "n"), ("y", "m"), symbol)
-        before = self.config.read_bytes()
-        self.assert_success(self.run_script(*args))
-        self.assertEqual(self.config.read_bytes(), before)
+        self.assert_enabled("NF_TABLES", "NFT_REJECT", "NFT_REJECT_INET")
+        self.assert_repeat_changes_nothing(*args)
 
     def test_real_python_profile_restores_cross_memory_attach(self):
         self.prepare_baseline(CROSS_MEMORY_ATTACH="n", DNOTIFY="n")
@@ -460,9 +460,7 @@ class KernelIntegrationTests(unittest.TestCase):
         args = ("--strict", "--applications=qemu")
         self.assert_success(self.run_script(*args))
         self.assert_values(IOMMUFD="m", TAP="m", VFIO="m", VHOST_NET="m", VSOCKETS="m", VHOST_VSOCK="m")
-        before = self.config.read_bytes()
-        self.assert_success(self.run_script(*args))
-        self.assertEqual(self.config.read_bytes(), before)
+        self.assert_repeat_changes_nothing(*args)
         self.assert_success(self.run_script(*args, "--disable-symbols=VFIO,VHOST_NET,VHOST_VSOCK"))
         self.assert_values(VFIO="n", VHOST_NET="n", VHOST_VSOCK="n")
 
@@ -474,7 +472,7 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_values(INTEL_IDLE="n")
 
     def assert_enabled(self, *symbols):
-        config = dict(re.findall(r"^CONFIG_(\w+)=(.*)$", self.config.read_text(), re.M))
+        config = self.values()
         for symbol in symbols:
             self.assertIn(config.get(symbol, "n"), ("y", "m"), symbol)
 
@@ -638,9 +636,7 @@ class KernelIntegrationTests(unittest.TestCase):
             DM_MULTIPATH_HST="m",
             DM_MULTIPATH_IOA="m",
         )
-        before = self.config.read_bytes()
-        self.assert_success(self.run_script(*args))
-        self.assertEqual(self.config.read_bytes(), before)
+        self.assert_repeat_changes_nothing(*args)
 
     def test_real_multipath_profile_enables_modular_stack(self):
         self.prepare_baseline(MODULES="y", MD="n")
@@ -814,7 +810,7 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_values(RV="n", RV_REACTORS="n", RV_REACT_PRINTK="n")
 
     def test_real_pruning_respects_types_prompts_and_crypto_abi(self):
-        before = dict(re.findall(r"^CONFIG_(\w+)=(.*)$", self.config.read_text(), re.M))
+        before = self.values()
         self.assert_success(
             self.run_script(
                 "--strict", "--prune-debug-trace", "--prune-selftest", "--prune-legacy", "--prune-runtime-verification"
@@ -870,7 +866,7 @@ class KernelIntegrationTests(unittest.TestCase):
             "SND_SOC_SOF_AMD_REMBRANDT",
             "SND_SOC_SOF_AMD_ACP63",
         ]
-        before = dict(re.findall(r"^CONFIG_(\w+)=(.*)$", self.config.read_text(), re.M))
+        before = self.values()
         self.assert_success(self.run_script("--strict", "--disable-symbols=" + ",".join(disabled)))
         self.assert_values(**dict.fromkeys(disabled, "n"))
         for symbol in ["SND_HDA_INTEL", "SND_USB_AUDIO", "SND_SOC_AMD_PS", "SND_SOC_SOF_AMD_ACP70"]:
@@ -937,9 +933,7 @@ class KernelIntegrationTests(unittest.TestCase):
         args = ("--strict", "--optimization-profile=desktop")
         self.assert_success(self.run_script(*args))
         self.assert_values(UCLAMP_TASK="y", UCLAMP_TASK_GROUP="y")
-        before = self.config.read_bytes()
-        self.assert_success(self.run_script(*args))
-        self.assertEqual(self.config.read_bytes(), before)
+        self.assert_repeat_changes_nothing(*args)
         for override in (
             "--uclamp=off",
             "--disable-symbols=UCLAMP_TASK_GROUP",
@@ -971,9 +965,7 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), before)
         self.assert_success(self.run_script(*args))
         self.assert_values(CPU_FREQ="y", CPU_FREQ_GOV_SCHEDUTIL="y", UCLAMP_TASK="y", SCHED_MC_PRIO="n")
-        before = self.config.read_bytes()
-        self.assert_success(self.run_script(*args))
-        self.assertEqual(self.config.read_bytes(), before)
+        self.assert_repeat_changes_nothing(*args)
 
     def test_real_profiles_restore_cgroup_dependencies(self):
         for profile in ("server", "desktop", "realtime"):
@@ -986,9 +978,7 @@ class KernelIntegrationTests(unittest.TestCase):
                 self.assert_values(CGROUPS="y", CGROUP_SCHED="y", FAIR_GROUP_SCHED="y")
                 if profile == "desktop":
                     self.assert_values(BLK_CGROUP="y", IOSCHED_BFQ="m", BFQ_GROUP_IOSCHED="y")
-                before = self.config.read_bytes()
-                self.assert_success(self.run_script(*args))
-                self.assertEqual(self.config.read_bytes(), before)
+                self.assert_repeat_changes_nothing(*args)
 
     def test_real_desktop_restores_bfq_io_controller(self):
         self.prepare_baseline(BLK_CGROUP="n", IOSCHED_BFQ="n")
@@ -1011,9 +1001,7 @@ class KernelIntegrationTests(unittest.TestCase):
                     ZSWAP_SHRINKER_DEFAULT_ON="y",
                     ZSWAP_COMPRESSOR_DEFAULT=f'"{compressor}"',
                 )
-                before = self.config.read_bytes()
-                self.assert_success(self.run_script(*args))
-                self.assertEqual(self.config.read_bytes(), before)
+                self.assert_repeat_changes_nothing(*args)
                 self.assert_success(self.run_script(*args, "--zswap=off"))
                 self.assert_values(SWAP="y", ZSWAP="n", ZSWAP_DEFAULT_ON="n")
 
@@ -1379,9 +1367,7 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), before)
         self.assert_success(self.run_script(*args))
         self.assert_values(CRYPTO_AES="y", CRYPTO_AES_NI_INTEL="n" if modern else "m", DM_CRYPT="y", X86_NATIVE_CPU="n")
-        before = self.config.read_bytes()
-        self.assert_success(self.run_script(*args))
-        self.assertEqual(self.config.read_bytes(), before)
+        self.assert_repeat_changes_nothing(*args)
         self.assert_success(self.run_script(*args, "--enable-symbols=CRYPTO_AES_NI_INTEL"))
         self.assert_values(CRYPTO_AES_NI_INTEL="y")
         self.assert_success(self.run_script(*args, "--disable-symbols=CRYPTO_AES_NI_INTEL"))
@@ -1414,9 +1400,7 @@ class KernelIntegrationTests(unittest.TestCase):
                 args += ("--native-cpu=auto",)
                 self.assert_success(self.run_script(*args))
                 self.assert_values(X86_POSTED_MSI="y")
-                before = self.config.read_bytes()
-                self.assert_success(self.run_script(*args))
-                self.assertEqual(self.config.read_bytes(), before)
+                self.assert_repeat_changes_nothing(*args)
         for override in (
             "--iommu-support=off",
             "--disable-symbols=IRQ_REMAP",
