@@ -271,6 +271,7 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
     hints. See [utilization clamping](https://docs.kernel.org/scheduler/sched-util-clamp.html).
     `--uclamp=off`, disabled dependencies, protected values and
     `--disable-symbols=UCLAMP_TASK_GROUP` take precedence.
+    Workqueues use the power-efficient mode (`WQ_POWER_EFFICIENT_DEFAULT`) when the baseline has `PM`.
     Memory: zswap on with the `lz4` default compressor (falls back to `zstd`), `ZSWAP_SHRINKER_DEFAULT_ON`, `PERSISTENT_HUGE_ZERO_FOLIO`, `RSEQ_SLICE_EXTENSION`, and `TICK_CPU_ACCOUNTING` (same rule as `server`).
     It makes BFQ (`IOSCHED_BFQ`, `BFQ_GROUP_IOSCHED`) and `mq-deadline` available,
     enabling `BLK_CGROUP` so BFQ can distribute I/O bandwidth by cgroup weight.

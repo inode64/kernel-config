@@ -4703,8 +4703,11 @@ class KernelConfig:
             self.if_unset("BFQ_GROUP_IOSCHED IOSCHED_BFQ MQ_IOSCHED_DEADLINE")
             self.enable(
                 f"{governor} BLK_WBT BLK_WBT_MQ CGROUP_SCHED ENERGY_MODEL FAIR_GROUP_SCHED HIGH_RES_TIMERS KSM "
-                f"MEMCG SCHED_AUTOGROUP TRANSPARENT_HUGEPAGE UCLAMP_TASK WQ_POWER_EFFICIENT_DEFAULT{zswap}"
+                f"MEMCG SCHED_AUTOGROUP TRANSPARENT_HUGEPAGE UCLAMP_TASK{zswap}"
             )
+            # It depends on PM, which a machine that never suspends can leave off.
+            if self.available("WQ_POWER_EFFICIENT_DEFAULT"):
+                self.enable("WQ_POWER_EFFICIENT_DEFAULT")
         self.prefer("SLUB_CPU_PARTIAL")
         self.select("TRANSPARENT_HUGEPAGE_MADVISE", THP_POLICIES)
         # The madvise policy only reaches memfd and other shared memory when shmem follows the hint too.

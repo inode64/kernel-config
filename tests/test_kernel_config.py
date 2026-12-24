@@ -599,6 +599,23 @@ class ScriptTests(unittest.TestCase):
                 self.assert_symbol("PREEMPT_DYNAMIC", "y" if profile == "desktop" else "n")
                 self.assert_symbol("PREEMPT_RT", "y" if profile == "realtime" else "n")
 
+    def test_desktop_profile_leaves_power_efficient_workqueues_off_without_pm(self):
+        self.add_kconfig("""
+            config PM
+            \tbool "Device power management core functionality"
+
+            config WQ_POWER_EFFICIENT_DEFAULT
+            \tbool "Enable workqueue power-efficient mode by default"
+            \tdepends on PM
+        """)
+        for pm in ("n", "y"):
+            with self.subTest(PM=pm):
+                self.set_baseline_symbols(PM=pm, WQ_POWER_EFFICIENT_DEFAULT="n")
+                result = self.run_script("--strict", "--optimization-profile=desktop")
+                self.assert_success(result)
+                self.assertEqual("Enabling: CONFIG_WQ_POWER_EFFICIENT_DEFAULT" in result.stdout, pm == "y")
+                self.assert_symbol("WQ_POWER_EFFICIENT_DEFAULT", pm)
+
     def test_server_profile_skips_preemption_models_with_unmet_dependencies(self):
         # Linux 7.4 gates PREEMPT_NONE on ARCH_NO_PREEMPT and drops voluntary
         # preemption where the lazy model exists. A migrated config still lists
