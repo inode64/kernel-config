@@ -19,6 +19,9 @@ CONFIG_TOOL = r"""#!/usr/bin/env python3
 import os
 from pathlib import Path
 import sys
+# The first 6.12 releases only accept --file as the first argument.
+if sys.argv[1] != "--file":
+    sys.exit("bad command: --file")
 if "--keep-case" in sys.argv:
     sys.argv.remove("--keep-case")
 else:
@@ -1851,6 +1854,26 @@ config HID_LED
         result = self.run_script("--strict", protect)
         self.assert_success(result)
         self.assertNotIn("only allowed from Linux 7.2", result.stderr)
+
+    def test_xfs_features_follow_the_mounts_of_the_live_native_host(self):
+        features = {"XFS_SUPPORT_V4": "y", "XFS_SUPPORT_ASCII_CI": "y"}
+        self.add_symbols(*features)
+        self.write_tool(self.root / "bin/findmnt", '#!/bin/sh\nprintf "%b" "$XFS_MOUNTS"\n')
+        self.write_tool(self.root / "bin/xfs_info", '#!/bin/sh\n[ "$1" = /bad ] || echo "crc=${1#/v} ascii-ci=0"\n')
+        off = dict.fromkeys(features, "n")
+        for mounts, env, expected in (
+            ("/v1\\n", {}, off),
+            ("/v1\\n/v0\\n", {}, off | {"XFS_SUPPORT_V4": "y"}),
+            ("/v1\\n/bad\\n", {}, features),
+            ("", {}, features),
+            ("/v1\\n", {"KC_HOST_ROOT": str(self.root / "captured-host")}, features),
+            ("/v1\\n", {"CROSS_COMPILE": "aarch64-linux-gnu-"}, features),
+        ):
+            with self.subTest(mounts=mounts, env=env):
+                self.set_baseline_symbols(**features)
+                self.assert_success(self.run_script("--strict", env=env | {"XFS_MOUNTS": mounts}))
+                for sym, value in expected.items():
+                    self.assert_symbol(sym, value)
 
     def test_new_application_profiles_respect_protection_and_none(self):
         self.add_symbols("HIDRAW", "TUN")

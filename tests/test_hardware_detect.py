@@ -154,6 +154,9 @@ class HardwareTests(unittest.TestCase):
         ):
             self.write("proc/cmdline", cmdline)
             self.assertEqual(serial_ports(self.host, source)[0], "on", cmdline)
+        for cmdline in ("console=tty0", "console=null", "console=ttynull"):
+            self.write("proc/cmdline", cmdline)
+            self.assertEqual(serial_ports(self.host, source)[0], "off", cmdline)
         serial_host(self.root)
         (self.root / "sys/bus/serial/devices/serial0-0").mkdir(parents=True)
         self.assertEqual(serial_ports(self.host, source)[0], "on")
@@ -544,6 +547,14 @@ class HardwareTests(unittest.TestCase):
         ambiguous = [e for k, v, e in facts if (k, v) == ("notice", "ambiguous-alias")]
         self.assertEqual(len(ambiguous), 1)
         self.assertIn("kvm_amd rapl", ambiguous[0])
+
+    def test_mounts_served_by_a_driver_of_another_name(self):
+        # ext4 also registers ext3, and FUSE mounts of a block device are fuseblk.
+        self.write(
+            "proc/self/mountinfo",
+            "26 2 8:1 / / rw - ext3 /dev/sda1 rw\n27 26 8:17 / /mnt rw - fuseblk /dev/sdb1 rw\n",
+        )
+        self.assertEqual(self.facts(), {("symbol", "EXT4_FS"), ("modsymbol", "FUSE_FS")})
 
     def test_mounted_filesystems_and_vfat_nls_from_mountinfo(self):
         self.write(

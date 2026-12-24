@@ -1198,6 +1198,7 @@ FIRMWARE_DATA_WMI_GUIDS = frozenset({"05901221-D566-11D1-B2F0-00A0C9062910"})
 
 # Local and network filesystems detected from /proc/self/mountinfo.
 LOCAL_FS_KCONFIG = {
+    "ext3": ("EXT4_FS",),
     "ext4": ("EXT4_FS",),
     "xfs": ("XFS_FS",),
     "btrfs": ("BTRFS_FS",),
@@ -1214,6 +1215,7 @@ SECONDARY_FS_KCONFIG = {
     "erofs": ((), ("EROFS_FS",)),
     "overlay": ((), ("OVERLAY_FS",)),
     "fuse": ((), ("FUSE_FS",)),
+    "fuseblk": ((), ("FUSE_FS",)),
     "nfs": (("NETWORK_FILESYSTEMS",), ("NFS_FS",)),
     "nfs4": (("NETWORK_FILESYSTEMS",), ("NFS_FS", "NFS_V4")),
     "cifs": (("NETWORK_FILESYSTEMS",), ("CIFS",)),
@@ -1737,7 +1739,7 @@ def serial_ports(host, kernel_srcdir):
             key, _, value = arg.partition("=")
             if key in {"earlycon", "earlyprintk", "kgdboc", "kgdboc_earlycon"}:
                 return "on", f"kernel command line: {arg}"
-            if key == "console" and value and not re.fullmatch(r"tty\d+(?:,.*)?|null", value):
+            if key == "console" and value and not re.fullmatch(r"tty\d+(?:,.*)?|(?:tty)?null", value):
                 return "on", f"kernel command line: {arg}"
         if not consoles:
             return "unknown", "active console inventory unavailable"
@@ -3199,7 +3201,11 @@ def default_tree():
     if not (cwd / "Kconfig").is_file():
 
         def key(path):
-            return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", path.name)]
+            version, candidate, number = path.name.partition("-rc")
+            return [
+                [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", text)]
+                for text in (version, "" if candidate else "release", number)
+            ]
 
         candidates = [p for p in cwd.glob("linux-*") if p.is_dir()]
         latest = max(candidates, key=key, default=cwd)
@@ -3373,6 +3379,8 @@ def unmet_terms(expr, values, depth=0):
     if depth > 12:
         return []
     expr = expr.strip()
+    if re.search(r"\sif\s", expr):  # "depends on EXPR if CONDITION", from Linux 7.0
+        return []
     for op in ("||", "&&"):
         terms = list(split_expression(expr, op))
         if len(terms) > 1:
@@ -3980,13 +3988,8 @@ class KernelConfig:
         # A request already satisfied can still be undone by olddefconfig.
         # Avoid a redundant scripts/config invocation but always validate it.
         if self.values.get(sym) != value:
-            cmd = [
-                self.tree / "scripts/config",
-                "--keep-case",
-                "--file",
-                self.work,
-                *args,
-            ]
+            # The first 6.12 releases only accept --file as the first argument.
+            cmd = [self.tree / "scripts/config", "--file", self.work, "--keep-case", *args]
             if subprocess.run(cmd, cwd=self.tree, check=False).returncode:
                 raise ValueError("scripts/config failed: " + " ".join(args))
         self.values[sym] = self.requests[sym] = value
@@ -5196,6 +5199,9 @@ class KernelConfig:
         return transports, versions
 
     def xfs(self):
+        # xfs_info can only inspect the filesystems of the running host.
+        if not self.native or self.host.root != Path("/"):
+            return
         if not self.defined.intersection({"XFS_SUPPORT_V4", "XFS_SUPPORT_ASCII_CI"}) or not shutil.which("xfs_info"):
             return
         if shutil.which("findmnt"):
@@ -5209,6 +5215,8 @@ class KernelConfig:
             mounts = [
                 row.split()[1] for row in self.host.read("proc/self/mounts").splitlines() if row.split()[2] == "xfs"
             ]
+        if not mounts:
+            return
         features = []
         for mount in mounts:
             result = subprocess.run(["xfs_info", mount], capture_output=True, text=True, check=False)

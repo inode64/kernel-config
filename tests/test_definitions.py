@@ -4,7 +4,10 @@ import os
 import re
 import runpy
 import shlex
+import tempfile
 import unittest
+from contextlib import chdir
+from pathlib import Path
 from typing import get_type_hints
 from unittest.mock import patch
 
@@ -81,6 +84,33 @@ class DefinitionTests(unittest.TestCase):
         self.assertEqual(options.applications, ["nfs-server", "qemu"])
         self.assertEqual(options.APPLICATIONS, "nfs_server,qemu")
         self.assertEqual(options.preempt, "full")
+
+
+class SourceTreeTests(unittest.TestCase):
+    def test_default_tree_is_the_newest_release(self):
+        for expected, *others in (
+            ("linux-7.3.10", "linux-7.3.9"),
+            ("linux-7.4-rc7", "linux-7.3.10", "linux-7.4-rc6"),
+            ("linux-7.4", "linux-7.4-rc7", "linux-7.3.10"),
+            ("linux-7.4-gentoo", "linux-7.4-rc7-gentoo"),
+            ("linux-7.4.1", "linux-7.4", "linux-7.4-rc7"),
+        ):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as parent:
+                for name in (expected, *others):
+                    (Path(parent) / name).mkdir()
+                    (Path(parent) / name / "Kconfig").touch()
+                with chdir(parent):
+                    self.assertEqual(kernel_config.default_tree().name, expected)
+
+    def test_unmet_terms_ignore_a_dependency_whose_condition_may_be_false(self):
+        for expr, unmet in (
+            ("A && B", ["A=n", "B=n"]),
+            ("A || YES", []),
+            ("A && B if C", []),
+            ("(A && B) if (C || D)", []),
+        ):
+            with self.subTest(expr=expr):
+                self.assertEqual(kernel_config.unmet_terms(expr, {"YES": "y"}), unmet)
 
 
 def readme_commands():
