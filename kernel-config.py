@@ -2670,7 +2670,8 @@ def blocks(path):
         indent = len(expanded) - len(expanded.lstrip())
         if in_help and text:
             if help_indent < 0:
-                help_indent = indent
+                # A line without indentation ends the help, even a blank one.
+                help_indent = max(indent, 1)
             if indent < help_indent:
                 in_help = False
         if in_help:
@@ -3424,13 +3425,16 @@ def commit_config(original, work, baseline):
     show_changes(config_values(original), config_values(work))
     stamp = time.strftime("%Y%m%d-%H%M%S")
     stat = original.stat()
+    try:
+        os.chown(work, stat.st_uid, stat.st_gid)
+    except PermissionError:
+        raise ValueError(f"Cannot keep the owner and group of {original}: run as its owner or as root") from None
+    shutil.copymode(original, work)
     with tempfile.NamedTemporaryFile(
         dir=original.parent, prefix=f"{original.name}.bak.{stamp}.", delete=False
     ) as backup:
         backup.write(baseline)
-    for path in (backup.name, work):
-        os.chown(path, stat.st_uid, stat.st_gid)
-        shutil.copymode(original, path)
+    os.chown(backup.name, stat.st_uid, stat.st_gid)
     shutil.copystat(original, backup.name)
     if original.read_bytes() != baseline:
         raise ValueError("Original config changed during execution; refusing to overwrite it")
@@ -3567,7 +3571,7 @@ APP_DRIVERS = {
         "CRYPTO_MD4 CRYPTO_MD5 CRYPTO_HMAC CRYPTO_SHA256 CRYPTO_SHA512 CRYPTO_AES CRYPTO_CMAC "
         "CRYPTO_DES"
     ),
-    "firehol": "NF_TABLES IP_SET",
+    "firehol": "NF_TABLES NF_TABLES_IPV4 NF_TABLES_IPV6 IP_SET",
     "firewalld": (
         "NETFILTER NETFILTER_ADVANCED NETFILTER_XTABLES NF_CONNTRACK NF_NAT NF_TABLES "
         "NF_TABLES_INET NF_TABLES_IPV4 NF_TABLES_IPV6 NF_TABLES_ARP NF_TABLES_BRIDGE "
@@ -3631,7 +3635,7 @@ APP_MODULES = {
         "NETFILTER_XT_TARGET_TCPMSS NETFILTER_XT_TARGET_DSCP NETFILTER_XT_TARGET_NETMAP "
         "NETFILTER_XT_TARGET_NFLOG NETFILTER_XT_MARK NETFILTER_XT_CONNMARK "
         "NETFILTER_XT_MATCH_MULTIPORT NETFILTER_XT_MATCH_LIMIT NETFILTER_XT_MATCH_STATE "
-        "NETFILTER_XT_MATCH_OWNER NETFILTER_XT_MATCH_PHYSDEV NETFILTER_XT_MATCH_MAC "
+        "NETFILTER_XT_MATCH_OWNER NETFILTER_XT_MATCH_MAC "
         "NETFILTER_XT_MATCH_IPRANGE NETFILTER_XT_MATCH_RECENT NETFILTER_XT_MATCH_HASHLIMIT "
         "NETFILTER_XT_MATCH_CONNLIMIT NETFILTER_XT_MATCH_HELPER NETFILTER_XT_MATCH_PKTTYPE "
         "NF_CONNTRACK_FTP NF_NAT_FTP IP_NF_TARGET_NETMAP IP_NF_TARGET_REDIRECT IP_NF_TARGET_TTL "
@@ -3760,6 +3764,7 @@ class KernelConfig:
         self.vendor_symbols: defaultdict[str, set[str]] = defaultdict(set)
         self.defined: set[str] = set()
         self.requests: dict[str, str] = {}
+        self.exact: set[str] = set()
         self.issues: list[str] = []
         self.overrides: dict[str, str] = {}
         self.required_initrd: list[str] = []
@@ -3802,7 +3807,8 @@ class KernelConfig:
         failures = [f"Unmet request: {issue}" for issue in self.issues]
         for sym, wanted in self.requests.items():
             actual = self.value(sym)
-            if actual == wanted:
+            # Built-in or module: either one gives a profile the support it asked for.
+            if actual == wanted or (sym not in self.exact and {actual, wanted} == {"y", "m"}):
                 continue
             hint = ""
             if wanted == "n":
@@ -3952,6 +3958,8 @@ class KernelConfig:
 
     def set_value(self, sym, value, *, explicit=False):
         """Preserve existing modules for profile requests. Explicit requests require an exact match."""
+        if explicit:
+            self.exact.add(sym)
         if sym not in self.defined:
             if explicit:
                 self.issues.append(f"CONFIG_{sym} is not defined in this kernel tree")
@@ -5584,6 +5592,11 @@ class KernelConfig:
                 print(
                     "    (NFSv4 client tracking: run nfsdcld from nfs-utils before nfsd, or pass --enable-symbols=NFSD_LEGACY_CLIENT_TRACKING)"
                 )
+        if "firehol" in profiles:
+            if "BRIDGE" in drivers or self.overrides.get("BRIDGE", self.value("BRIDGE")) != "n":
+                modules.update(dict.fromkeys(("BRIDGE_NETFILTER", "NETFILTER_XT_MATCH_PHYSDEV"), "firehol"))
+            else:
+                print("    (firehol: BRIDGE is off, so the physdev match for bridged traffic is not requested)")
         names = self.visible(" ".join(drivers))
         loadable = self.visible(" ".join(modules)).split()
         if names:

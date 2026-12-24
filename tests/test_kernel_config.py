@@ -1,6 +1,8 @@
 """End-to-end regressions with isolated config/make tools; never probe real modules."""
 
+import contextlib
 import gzip
+import io
 import lzma
 import os
 import shutil
@@ -65,6 +67,9 @@ for sym in os.environ.get("REMOVE_SYMBOLS", "").split():
              if not line.startswith("CONFIG_" + sym + "=")
              and line != "# CONFIG_" + sym + " is not set"]
     p.write_text("\n".join(lines) + "\n")
+for sym in os.environ.get("LIMIT_TO_MODULE", "").split():
+    # A tristate whose dependency is a module cannot be built in.
+    p.write_text(p.read_text().replace("CONFIG_" + sym + "=y\n", "CONFIG_" + sym + "=m\n"))
 if os.environ.get("CHANGE_ORIGINAL"):
     Path(os.environ["ORIGINAL_CONFIG"]).write_text("CONFIG_EDITED_EXTERNALLY=y\n")
 if os.environ.get("DELETE_TEMP"):
@@ -3051,11 +3056,27 @@ config HID_LED
             "NF_NAT_FTP",
             "NFT_NAT",
         )
-        self.add_symbols(*syms)
-        self.set_baseline_symbols(**dict.fromkeys(syms, "n"))
-        self.assert_success(self.run_script("--strict", "--prune-legacy", "--applications=firehol"))
-        for symbol in syms:
-            self.assert_symbol(symbol, "y")
+        self.add_symbols("BRIDGE", "BRIDGE_NETFILTER", *syms)
+        # physdev only matches bridged traffic: without BRIDGE it cannot be enabled.
+        for bridge in ("n", "y"):
+            with self.subTest(bridge=bridge):
+                self.set_baseline_symbols(BRIDGE=bridge, BRIDGE_NETFILTER="n", **dict.fromkeys(syms, "n"))
+                self.assert_success(self.run_script("--strict", "--prune-legacy", "--applications=firehol"))
+                for symbol in syms:
+                    self.assert_symbol(symbol, bridge if symbol == "NETFILTER_XT_MATCH_PHYSDEV" else "y")
+                self.assert_symbol("BRIDGE_NETFILTER", bridge)
+
+    def test_a_profile_accepts_a_module_and_an_explicit_request_does_not(self):
+        self.add_symbols("BRIDGE", "BRIDGE_NETFILTER", kind="tristate")
+        self.set_baseline_symbols(BRIDGE="m", BRIDGE_NETFILTER="n")
+        env = {"LIMIT_TO_MODULE": "BRIDGE_NETFILTER"}
+        self.assert_success(self.run_script("--strict", "--applications=docker", env=env))
+        self.assert_symbol("BRIDGE_NETFILTER", "m")
+        for args in ((), ("--applications=docker",)):
+            with self.subTest(args=args):
+                result = self.run_script("--strict", "--enable-symbols=BRIDGE_NETFILTER", *args, env=env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("CONFIG_BRIDGE_NETFILTER requested=y final=m", result.stderr)
 
     def test_nfs_server_reminds_about_nfsdcld_without_enabling_legacy_tracking(self):
         self.add_symbols("NFSD", "NFSD_V4", "NFSD_LEGACY_CLIENT_TRACKING")
@@ -4873,6 +4894,24 @@ config HID_LED
         self.assert_success(self.run_script("--strict", "--platform-drivers=auto", env=env))
         self.assert_symbol("EDAC_DECODE_MCE", "m")
         self.assert_symbol("EDAC_AMD64", "m")
+
+
+class SaveTests(unittest.TestCase):
+    def test_a_config_of_another_owner_is_refused_without_leaving_a_backup(self):
+        with tempfile.TemporaryDirectory(prefix="kernel-config-tests-") as directory:
+            original, work = Path(directory, ".config"), Path(directory, "work")
+            original.write_text("CONFIG_A=y\n")
+            work.write_text("CONFIG_A=m\n")
+            # chown(2) fails like this for a user that can write the file but does not own it.
+            denied = PermissionError(1, "Operation not permitted")
+            with (
+                patch.object(kernel_config.os, "chown", side_effect=denied),
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaisesRegex(ValueError, "owner"),
+            ):
+                kernel_config.commit_config(original, work, original.read_bytes())
+            self.assertEqual(original.read_text(), "CONFIG_A=y\n")
+            self.assertEqual([path.name for path in Path(directory).glob("*.bak.*")], [])
 
 
 class ModuleRestorationTests(unittest.TestCase):

@@ -851,8 +851,9 @@ These options change kernel build configuration and defaults. They do not create
   explicit hugepage memory backends. This does not reserve hugepages or change
   VM memory allocation; pool sizing and NUMA placement remain host policy.
   `firehol` also requests the targets and matches that `firehol debug` emits for
-  an ordinary configuration (`physdev`, `TCPMSS`, `DSCP`, `NETMAP`, `CT`, mark,
-  limit/recent/hashlimit, the FTP helper).
+  an ordinary configuration (`TCPMSS`, `DSCP`, `NETMAP`, `CT`, mark,
+  limit/recent/hashlimit, the FTP helper). With `BRIDGE` on, it adds
+  `BRIDGE_NETFILTER` and `physdev`, which only matches bridged traffic.
   `nfs-server` does not enable the deprecated `NFSD_LEGACY_CLIENT_TRACKING`
   (6.9+). Without it nfsd logs "Unable to initialize client recovery tracking"
   unless the `nfsdcld` daemon from nfs-utils runs before nfsd; the profile prints
@@ -1212,7 +1213,7 @@ The script:
 - validates inputs before editing a temporary copy
 - stops on `scripts/config`, config-read, or `olddefconfig` errors
 - prints each symbol it enables or disables
-- reports requested values that did not survive `make olddefconfig`
+- reports requested values that did not survive `make olddefconfig`; built-in and module both satisfy a profile, while an explicit request needs its exact value
 - detects changes to the original config before committing and refuses to overwrite them
 - creates a unique backup named like `.config.bak.YYYYMMDD-HHMMSS.XXXXXX` immediately before saving
 - atomically replaces the target, preserving ownership/permissions and resolving config symlinks to their target

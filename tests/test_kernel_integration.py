@@ -498,6 +498,31 @@ class KernelIntegrationTests(unittest.TestCase):
             "IP_NF_RAW",
         )
 
+    def test_real_bridge_filters_follow_a_modular_bridge(self):
+        # BRIDGE=m limits these tristates to m, which serves a profile as well as y.
+        filters = {"BRIDGE_NETFILTER": "n", "NF_TABLES_BRIDGE": "n", "NF_CONNTRACK_BRIDGE": "n"}
+        self.prepare_baseline(BRIDGE="m", NETFILTER_ADVANCED="y", **filters)
+        self.assert_success(self.run_script("--strict", "--applications=docker,firewalld"))
+        self.assert_values(BRIDGE="m", BRIDGE_NETFILTER="m", NF_TABLES_BRIDGE="m", NF_CONNTRACK_BRIDGE="m")
+        # An explicit request still needs the exact value.
+        result = self.run_script("--strict", "--enable-symbols=BRIDGE_NETFILTER")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CONFIG_BRIDGE_NETFILTER requested=y final=m", result.stderr)
+
+    def test_real_firehol_requests_physdev_only_with_a_bridge(self):
+        for bridge, physdev in (("n", "n"), ("m", "m")):
+            with self.subTest(bridge=bridge):
+                self.config.write_bytes(self.original)
+                self.prepare_baseline(BRIDGE=bridge, BRIDGE_NETFILTER="n", NETFILTER_XT_MATCH_PHYSDEV="n")
+                self.assert_success(self.run_script("--strict", "--applications=firehol"))
+                self.assert_values(BRIDGE=bridge, BRIDGE_NETFILTER=physdev, NETFILTER_XT_MATCH_PHYSDEV=physdev)
+
+    def test_real_firehol_restores_the_nftables_families(self):
+        self.prepare_baseline(NF_TABLES="n", NF_TABLES_IPV4="n", NF_TABLES_IPV6="n")
+        self.assert_success(self.run_script("--strict", "--applications=firehol"))
+        self.assert_values(NF_TABLES_IPV4="y", NF_TABLES_IPV6="y")
+        self.assert_enabled("NF_TABLES", "NFT_NAT")
+
     def test_real_nfs_server_next_to_a_modular_nfs_client(self):
         # SUNRPC, LOCKD and GRACE_PERIOD are hidden: NFSD=y raises them to y.
         self.prepare_baseline(NFS_FS="m", NFSD="n")

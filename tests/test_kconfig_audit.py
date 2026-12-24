@@ -81,6 +81,14 @@ config REAL
         real = next(item for item in report["entries"] if item["symbol"] == "REAL")
         self.assertEqual(real["type"], "bool")
 
+    def test_blank_help_does_not_hide_the_options_after_it(self):
+        # Kconfig only warns about a blank help text: a line without indentation ends it.
+        (self.root / "Kconfig").write_text(
+            'config FIRST\n\tbool "First"\n\thelp\n\nconfig SECOND\n\tbool "Second"\n\thelp\nconfig THIRD\n\tbool "Third"\n'
+        )
+        symbols = [block["symbol"] for block in audit.blocks(self.root / "Kconfig")]
+        self.assertEqual(symbols, ["FIRST", "SECOND", "THIRD"])
+
 
 if __name__ == "__main__":
     unittest.main()
