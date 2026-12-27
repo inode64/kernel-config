@@ -18,74 +18,8 @@ from script import SCRIPT, kernel_config
 from test_hardware_detect import memory_table, serial_host
 from test_initramfs_check import cpio
 
-CONFIG_TOOL = r"""#!/usr/bin/env python3
-import os
-from pathlib import Path
-from types import SimpleNamespace
-import sys
-# The first 6.12 releases only accept --file as the first argument.
-if sys.argv[1] != "--file":
-    sys.exit("bad command: --file")
-if "--keep-case" in sys.argv:
-    sys.argv.remove("--keep-case")
-else:
-    sys.argv[4] = sys.argv[4].upper()
-p = Path(sys.argv[2])
-op, sym = sys.argv[3:5]
-if os.environ.get("FAIL_CONFIG") == sym:
-    sys.exit(23)
-key = "CONFIG_" + sym
-value = "y" if op == "--enable" else "n" if op == "--disable" else "m" if op == "--module" else sys.argv[5]
-lines = [line for line in p.read_text().splitlines()
-         if not line.startswith(key + "=") and line != "# " + key + " is not set"]
-lines.append("# " + key + " is not set" if value == "n" else key + "=" + value)
-p.write_text("\n".join(lines) + "\n")
-"""
-
-MAKE_TOOL = r"""#!/usr/bin/env python3
-import os
-from pathlib import Path
-from types import SimpleNamespace
-import sys
-import signal
-with open(os.environ["MAKE_LOG"], "a") as log:
-    log.write(" ".join(sys.argv[1:]) + "\n")
-p = Path(next(arg.split("=", 1)[1] for arg in sys.argv[1:]
-              if arg.startswith("KCONFIG_CONFIG=")))
-Path(str(p) + ".old").write_text(p.read_text())
-if os.environ.get("FAIL_MAKE"):
-    p.write_text("CONFIG_PARTIAL=y\n")
-    sys.exit(24)
-for sym in os.environ.get("DROP_SYMBOLS", "").split():
-    lines = [line for line in p.read_text().splitlines()
-             if not line.startswith("CONFIG_" + sym + "=")
-             and line != "# CONFIG_" + sym + " is not set"]
-    p.write_text("\n".join(lines) + "\n# CONFIG_" + sym + " is not set\n")
-for sym in os.environ.get("REMOVE_SYMBOLS", "").split():
-    # Like DROP_SYMBOLS, but the symbol vanishes entirely (its prompt disappeared).
-    lines = [line for line in p.read_text().splitlines()
-             if not line.startswith("CONFIG_" + sym + "=")
-             and line != "# CONFIG_" + sym + " is not set"]
-    p.write_text("\n".join(lines) + "\n")
-for pair in os.environ.get("DEFAULT_ON", "").split():
-    # CHILD:PARENT, a child with "default y" that only exists while its parent is on.
-    child, parent = pair.split(":")
-    lines = p.read_text().splitlines()
-    if "CONFIG_" + parent + "=y" not in lines:
-        lines = [line for line in lines if "CONFIG_" + child not in line.replace("=", " ").split()]
-    elif not any("CONFIG_" + child in line.replace("=", " ").split() for line in lines):
-        lines.append("CONFIG_" + child + "=y")
-    p.write_text("\n".join(lines) + "\n")
-for sym in os.environ.get("LIMIT_TO_MODULE", "").split():
-    # A tristate whose dependency is a module cannot be built in.
-    p.write_text(p.read_text().replace("CONFIG_" + sym + "=y\n", "CONFIG_" + sym + "=m\n"))
-if os.environ.get("CHANGE_ORIGINAL"):
-    Path(os.environ["ORIGINAL_CONFIG"]).write_text("CONFIG_EDITED_EXTERNALLY=y\n")
-if os.environ.get("DELETE_TEMP"):
-    p.unlink()
-if os.environ.get("SIGNAL_PARENT"):
-    os.kill(os.getppid(), signal.SIGTERM)
-"""
+CONFIG_TOOL = Path(__file__).with_name("fake_config.py").read_text()
+MAKE_TOOL = Path(__file__).with_name("fake_make.py").read_text()
 
 
 class ScriptTests(unittest.TestCase):
