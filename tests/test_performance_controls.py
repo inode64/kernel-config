@@ -117,13 +117,26 @@ CONFIG_X86_AMD_PSTATE_DEFAULT_MODE=3
 VENDOR_SYMBOLS = re.compile(r"PROCESSOR_SELECT|CPU_SUP_|X86_.*PSTATE|X86_ACPI_CPUFREQ")
 
 
+# Members of a Kconfig choice each. From Linux 6.13 PREEMPT_RT is not one of the models.
+CHOICES = (
+    re.compile(r"PREEMPT(_NONE|_VOLUNTARY|_LAZY)?"),
+    re.compile(r"HZ_\d+"),
+    re.compile(r"ZSWAP_COMPRESSOR_DEFAULT_\w+"),
+    re.compile(r"(TICK|VIRT)_CPU_ACCOUNTING\w*"),
+)
+
+
 def kconfig_definitions(config):
-    """Define every symbol of a .config: the script reads types and prompts from Kconfig."""
-    blocks = []
+    """Define every symbol of a .config: the script reads types, prompts and choices from Kconfig."""
+    blocks: list[str] = []
+    groups: dict[re.Pattern[str], list[str]] = {pattern: [] for pattern in CHOICES}
     for sym, value in re.findall(r"^(?:# )?CONFIG_(\w+)(?:=(.*)| is not set)$", config, re.MULTILINE):
         if not VENDOR_SYMBOLS.match(sym):
             kind = "tristate" if value == "m" else "int" if value.isdigit() else "bool"
-            blocks.append(f'config {sym}\n    {kind} "{sym}"\n')
+            group = next((members for pattern, members in groups.items() if pattern.fullmatch(sym)), blocks)
+            group.append(f'config {sym}\n    {kind} "{sym}"\n')
+    for members in groups.values():
+        blocks += ["choice\n", *members, "endchoice\n"]
     return "".join(blocks)
 
 

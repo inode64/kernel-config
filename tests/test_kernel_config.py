@@ -48,15 +48,11 @@ class ScriptTests(unittest.TestCase):
             "RD_GZIP",
             "RD_XZ",
             "RD_ZSTD",
-            "KERNEL_GZIP",
-            "KERNEL_ZSTD",
             "FW_LOADER_COMPRESS",
             "FW_LOADER_COMPRESS_XZ",
             "FW_LOADER_COMPRESS_ZSTD",
             "ZSWAP",
             "ZSWAP_DEFAULT_ON",
-            "ZSWAP_COMPRESSOR_DEFAULT_LZO",
-            "ZSWAP_COMPRESSOR_DEFAULT_DEFLATE",
             "CGROUPS",
             "CGROUP_PIDS",
         ]
@@ -66,6 +62,8 @@ class ScriptTests(unittest.TestCase):
                 for sym in symbols
             )
         )
+        self.add_choice("KERNEL_GZIP", "KERNEL_ZSTD")
+        self.add_choice("ZSWAP_COMPRESSOR_DEFAULT_LZO", "ZSWAP_COMPRESSOR_DEFAULT_DEFLATE")
         self.config = self.tree / ".config"
         self.baseline = (
             "CONFIG_SMP=y\nCONFIG_ARCH_PKEY_BITS=4\nCONFIG_KASAN=y\n"
@@ -123,6 +121,12 @@ class ScriptTests(unittest.TestCase):
             for sym in symbols:
                 sym_kind = kind or ("tristate" if sym == "ZRAM" else "bool")
                 stream.write(f'\nconfig {sym}\n\t{sym_kind} "{sym}"\n')
+
+    def add_choice(self, *members):
+        kconfig = self.tree / "Kconfig"
+        kconfig.write_text(kconfig.read_text() + '\nchoice\n\tprompt "One of them"\n')
+        self.add_symbols(*members)
+        kconfig.write_text(kconfig.read_text() + "\nendchoice\n")
 
     @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
     def test_a_tree_that_make_cannot_write_is_rejected_before_any_change(self):
@@ -349,7 +353,8 @@ class ScriptTests(unittest.TestCase):
             "lazy": "PREEMPT_LAZY",
             "rt": "PREEMPT",
         }
-        self.add_symbols(*set(models.values()), "PREEMPT_DYNAMIC", "PREEMPT_RT")
+        self.add_choice(*set(models.values()))
+        self.add_symbols("PREEMPT_DYNAMIC", "PREEMPT_RT")
         for mode, selected in models.items():
             with self.subTest(mode=mode):
                 self.config.write_text(self.baseline)
@@ -409,7 +414,7 @@ class ScriptTests(unittest.TestCase):
 
     def test_tick_modes_are_exclusive(self):
         modes = {"periodic": "HZ_PERIODIC", "idle": "NO_HZ_IDLE", "full": "NO_HZ_FULL"}
-        self.add_symbols(*modes.values())
+        self.add_choice(*modes.values())
         for mode, selected in modes.items():
             with self.subTest(mode=mode):
                 self.assert_success(self.run_script("--strict", f"--tick-mode={mode}"))
@@ -529,17 +534,10 @@ class ScriptTests(unittest.TestCase):
             self.assert_untouched()
 
     def test_auto_profile_applies_scheduler_and_respects_explicit_controls(self):
-        self.add_symbols(
-            "PREEMPT_NONE",
-            "PREEMPT",
-            "PREEMPT_LAZY",
-            "PREEMPT_DYNAMIC",
-            "NO_HZ_IDLE",
-            "NO_HZ_FULL",
-            "HZ_PERIODIC",
-            "HZ_100",
-            "HZ_1000",
-        )
+        self.add_choice("PREEMPT_NONE", "PREEMPT", "PREEMPT_LAZY")
+        self.add_choice("NO_HZ_IDLE", "NO_HZ_FULL", "HZ_PERIODIC")
+        self.add_choice("HZ_100", "HZ_1000")
+        self.add_symbols("PREEMPT_DYNAMIC")
         self.add_symbols("HZ", kind="int")
         self.set_baseline_symbols(
             PREEMPT_NONE="n", PREEMPT="y", PREEMPT_DYNAMIC="y", HZ_100="n", HZ_1000="y", HZ="1000"
@@ -563,7 +561,9 @@ class ScriptTests(unittest.TestCase):
     def test_scheduler_profiles_choose_one_model_and_tick(self):
         models = ["PREEMPT_NONE", "PREEMPT_VOLUNTARY", "PREEMPT", "PREEMPT_LAZY"]
         ticks = ["HZ_PERIODIC", "NO_HZ_IDLE", "NO_HZ_FULL"]
-        self.add_symbols(*models, *ticks, "PREEMPT_RT", "PREEMPT_DYNAMIC")
+        self.add_choice(*models)
+        self.add_choice(*ticks)
+        self.add_symbols("PREEMPT_RT", "PREEMPT_DYNAMIC")
         self.set_baseline_symbols(
             PREEMPT_NONE="n",
             PREEMPT_DYNAMIC="n",
@@ -617,6 +617,9 @@ class ScriptTests(unittest.TestCase):
             config ARCH_HAS_PREEMPT_LAZY
             \tbool
 
+            choice
+            \tprompt "Preemption Model"
+
             config PREEMPT_NONE
             \tbool "No Forced Preemption (Server)"
             \tdepends on !PREEMPT_RT
@@ -635,6 +638,8 @@ class ScriptTests(unittest.TestCase):
             config PREEMPT
             \tbool "Preemptible Kernel (Low-Latency Desktop)"
             \tdepends on !ARCH_NO_PREEMPT
+
+            endchoice
 
             config PREEMPT_RT
             \tbool "Fully Preemptible Kernel (Real-Time)"
@@ -667,16 +672,9 @@ class ScriptTests(unittest.TestCase):
     def test_server_profile_uses_idle_ticks_and_drops_rcu_offload_default(self):
         # A 64-bit SMP baseline advertises full-dynticks capabilities and may
         # still offload every CPU. The server profile must not keep that.
-        self.add_symbols(
-            "NO_HZ_FULL",
-            "NO_HZ_IDLE",
-            "HZ_PERIODIC",
-            "RCU_NOCB_CPU",
-            "RCU_NOCB_CPU_DEFAULT_ALL",
-            "TICK_CPU_ACCOUNTING",
-            "VIRT_CPU_ACCOUNTING_GEN",
-            "VIRT_CPU_ACCOUNTING_NATIVE",
-        )
+        self.add_choice("NO_HZ_FULL", "NO_HZ_IDLE", "HZ_PERIODIC")
+        self.add_choice("TICK_CPU_ACCOUNTING", "VIRT_CPU_ACCOUNTING_GEN", "VIRT_CPU_ACCOUNTING_NATIVE")
+        self.add_symbols("RCU_NOCB_CPU", "RCU_NOCB_CPU_DEFAULT_ALL")
         self.set_baseline_symbols(
             HAVE_CONTEXT_TRACKING_USER="y",
             HAVE_VIRT_CPU_ACCOUNTING_GEN="y",
@@ -704,6 +702,9 @@ class ScriptTests(unittest.TestCase):
             config X86_64
             \tbool
 
+            choice
+            \tprompt "Choose kernel unwinder"
+
             config UNWINDER_ORC
             \tbool "ORC unwinder"
             \tdepends on X86_64
@@ -714,6 +715,8 @@ class ScriptTests(unittest.TestCase):
             config UNWINDER_GUESS
             \tbool "Guess unwinder"
             \tdepends on EXPERT
+
+            endchoice
         """)
         self.set_baseline_symbols(
             X86_64="y",
@@ -784,6 +787,9 @@ class ScriptTests(unittest.TestCase):
             config CRC32
             \ttristate "CRC32/CRC32c functions"
 
+            choice
+            \tprompt "CRC32 implementation"
+
             config CRC32_SLICEBY8
             \tbool "Slice by 8 bytes"
 
@@ -795,6 +801,8 @@ class ScriptTests(unittest.TestCase):
 
             config CRC32_BIT
             \tbool "Classic Algorithm"
+
+            endchoice
         """)
         self.set_baseline_symbols(
             CRC_OPTIMIZATIONS="n",
@@ -939,12 +947,8 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual(self.config.read_text(), self.baseline)
 
     def test_thp_off_and_never_are_distinct(self):
-        self.add_symbols(
-            "TRANSPARENT_HUGEPAGE",
-            "TRANSPARENT_HUGEPAGE_ALWAYS",
-            "TRANSPARENT_HUGEPAGE_MADVISE",
-            "TRANSPARENT_HUGEPAGE_NEVER",
-        )
+        self.add_symbols("TRANSPARENT_HUGEPAGE")
+        self.add_choice("TRANSPARENT_HUGEPAGE_ALWAYS", "TRANSPARENT_HUGEPAGE_MADVISE", "TRANSPARENT_HUGEPAGE_NEVER")
         for mode in ["always", "madvise", "never", "off"]:
             with self.subTest(mode=mode):
                 self.assert_success(self.run_script("--strict", f"--thp={mode}"))
@@ -956,7 +960,8 @@ class ScriptTests(unittest.TestCase):
     def test_thp_shmem_selects_one_policy_and_enables_thp(self):
         modes = ["never", "always", "within_size", "advise"]
         prefix = "TRANSPARENT_HUGEPAGE_SHMEM_HUGE_"
-        self.add_symbols("TRANSPARENT_HUGEPAGE", *(prefix + mode.upper() for mode in modes))
+        self.add_symbols("TRANSPARENT_HUGEPAGE")
+        self.add_choice(*(prefix + mode.upper() for mode in modes))
         self.set_baseline_symbols(TRANSPARENT_HUGEPAGE="n")
         for mode in modes:
             with self.subTest(mode=mode):
@@ -985,7 +990,8 @@ class ScriptTests(unittest.TestCase):
 
     def test_zswap_compressors_replace_preset_choice(self):
         algorithms = ["lzo", "lz4", "lz4hc", "zstd", "deflate", "842"]
-        self.add_symbols("SWAP", *(f"ZSWAP_COMPRESSOR_DEFAULT_{a.upper()}" for a in algorithms))
+        self.add_symbols("SWAP")
+        self.add_choice(*(f"ZSWAP_COMPRESSOR_DEFAULT_{a.upper()}" for a in algorithms))
         for algorithm in algorithms:
             with self.subTest(algorithm=algorithm):
                 self.assert_success(
@@ -1005,7 +1011,8 @@ class ScriptTests(unittest.TestCase):
         self.assert_symbol("ZSWAP_DEFAULT_ON", "y")
 
     def test_zram_module_and_compressor(self):
-        self.add_symbols("ZRAM", "ZRAM_BACKEND_LZO", "ZRAM_BACKEND_ZSTD", "ZRAM_DEF_COMP_LZORLE", "ZRAM_DEF_COMP_ZSTD")
+        self.add_symbols("ZRAM", "ZRAM_BACKEND_LZO", "ZRAM_BACKEND_ZSTD")
+        self.add_choice("ZRAM_DEF_COMP_LZORLE", "ZRAM_DEF_COMP_ZSTD")
         self.set_baseline_symbols(MODULES="y", ZRAM="m", ZRAM_DEF_COMP_LZORLE="y")
         self.assert_success(self.run_script("--strict", "--zram-compressor=zstd"))
         self.assert_symbol("ZRAM", "m")
@@ -1069,10 +1076,8 @@ class ScriptTests(unittest.TestCase):
             "TCP_CONG_BBR",
             "NET_SCHED",
             "NET_SCH_FQ",
-            "DEFAULT_CUBIC",
-            "DEFAULT_BBR",
-            "DEFAULT_RENO",
         )
+        self.add_choice("DEFAULT_CUBIC", "DEFAULT_BBR", "DEFAULT_RENO")
         for algorithm in ["cubic", "bbr", "reno"]:
             with self.subTest(algorithm=algorithm):
                 self.assert_success(self.run_script("--strict", f"--tcp-congestion={algorithm}"))
@@ -1090,8 +1095,8 @@ class ScriptTests(unittest.TestCase):
             "NET_SCH_DEFAULT",
             "NET_SCH_PIE",
             *(f"NET_SCH_{q.upper()}" for q in qdiscs if q != "pfifo_fast"),
-            *(f"DEFAULT_{q.upper()}" for q in qdiscs),
         )
+        self.add_choice(*(f"DEFAULT_{q.upper()}" for q in qdiscs))
         for qdisc in qdiscs:
             with self.subTest(qdisc=qdisc):
                 self.config.write_text(self.baseline)
@@ -1130,7 +1135,7 @@ class ScriptTests(unittest.TestCase):
         self.assert_symbol("IO_URING", "n")
 
     def test_protected_choice_does_not_disable_siblings(self):
-        self.add_symbols("NO_HZ_FULL", "NO_HZ_IDLE", "HZ_PERIODIC")
+        self.add_choice("NO_HZ_FULL", "NO_HZ_IDLE", "HZ_PERIODIC")
         self.set_baseline_symbols(NO_HZ_IDLE="y")
         result = self.run_script("--tick-mode=full", "--protected-config-symbols=NO_HZ_IDLE")
         self.assert_success(result)
@@ -1202,12 +1207,6 @@ class ScriptTests(unittest.TestCase):
                 result = self.run_script(*args)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.config.read_bytes(), before)
-
-    def add_choice(self, *members):
-        kconfig = self.tree / "Kconfig"
-        kconfig.write_text(kconfig.read_text() + '\nchoice\n\tprompt "One of them"\n')
-        self.add_symbols(*members)
-        kconfig.write_text(kconfig.read_text() + "\nendchoice\n")
 
     def test_explicit_choice_member_replaces_the_current_one(self):
         # With two members on, olddefconfig keeps the last one of the file, whichever was requested.
@@ -1358,18 +1357,26 @@ endmenu
     def test_hardening_pruning_selects_none_choices_and_disables_runtime_toggles(self):
         self.add_kconfig("""
             menu "Kernel hardening options"
+            choice
+            \tprompt "Initialize kernel stack variables at function entry"
             config INIT_STACK_NONE
             \tbool "no automatic stack variable initialization (weakest)"
+            config GCC_PLUGIN_STRUCTLEAK_BYREF_ALL
+            \tbool "zero-init everything passed by reference (very strong)"
             config INIT_STACK_ALL_ZERO
             \tbool "zero-init everything (strongest and safest)"
             config INIT_STACK_ALL_PATTERN
             \tbool "pattern-init everything (strongest)"
+            endchoice
+            choice
+            \tprompt "Randomize layout of sensitive kernel structures"
             config RANDSTRUCT_NONE
             \tbool "Disable structure layout randomization"
             config RANDSTRUCT_FULL
             \tbool "Fully randomize structure layout"
             config RANDSTRUCT_PERFORMANCE
             \tbool "Limit randomization of structure layout to cache-lines"
+            endchoice
             config KSTACK_ERASE
             \tbool "Poison kernel stack before returning from syscalls"
             config KSTACK_ERASE_RUNTIME_DISABLE
@@ -1393,18 +1400,20 @@ endmenu
         self.assert_symbol("RANDSTRUCT_FULL", "n")
         self.assert_symbol("KSTACK_ERASE", "n")
         self.assert_symbol("KSTACK_ERASE_RUNTIME_DISABLE", "n")
-        # A protected hardening choice member prevents selecting the NONE sibling.
-        self.config.write_text(self.baseline)
-        self.assert_success(
-            self.run_script(
-                "--strict",
-                "--prune-hardening",
-                "--protected-config-symbols=INIT_STACK_ALL_ZERO",
-            )
-        )
-        self.assert_symbol("INIT_STACK_ALL_ZERO", "y")
-        self.assert_symbol("INIT_STACK_NONE", "n")
-        self.assert_symbol("RANDSTRUCT_NONE", "y")
+        # A protected hardening choice member prevents selecting the NONE sibling. Linux 6.12 also offers a GCC plugin.
+        for kept, other in (
+            ("INIT_STACK_ALL_ZERO", "GCC_PLUGIN_STRUCTLEAK_BYREF_ALL"),
+            ("GCC_PLUGIN_STRUCTLEAK_BYREF_ALL", "INIT_STACK_ALL_ZERO"),
+        ):
+            with self.subTest(kept=kept):
+                self.config.write_text(self.baseline)
+                self.set_baseline_symbols(**{kept: "y", other: "n"})
+                self.assert_success(
+                    self.run_script("--strict", "--prune-hardening", f"--protected-config-symbols={kept}")
+                )
+                self.assert_symbol(kept, "y")
+                self.assert_symbol("INIT_STACK_NONE", "n")
+                self.assert_symbol("RANDSTRUCT_NONE", "y")
 
     def test_inverse_disable_excludes_legacy_spi_nor_swp_and_keeps_crypto_tests(self):
         self.add_kconfig("""
@@ -3922,24 +3931,17 @@ config HID_LED
                 self.assert_symbol("UCLAMP_TASK_GROUP", expected)
 
     def test_desktop_defaults_to_thp_madvise(self):
-        self.add_symbols(
-            "TRANSPARENT_HUGEPAGE",
-            "TRANSPARENT_HUGEPAGE_ALWAYS",
-            "TRANSPARENT_HUGEPAGE_MADVISE",
-            "TRANSPARENT_HUGEPAGE_NEVER",
-        )
+        self.add_symbols("TRANSPARENT_HUGEPAGE")
+        self.add_choice("TRANSPARENT_HUGEPAGE_ALWAYS", "TRANSPARENT_HUGEPAGE_MADVISE", "TRANSPARENT_HUGEPAGE_NEVER")
         self.assert_success(self.run_script("--strict", "--optimization-profile=desktop"))
         self.assert_symbol("TRANSPARENT_HUGEPAGE_MADVISE", "y")
         self.assert_symbol("TRANSPARENT_HUGEPAGE_ALWAYS", "n")
 
     def test_profiles_default_shmem_thp_to_advise(self):
         prefix = "TRANSPARENT_HUGEPAGE_SHMEM_HUGE_"
-        self.add_symbols(
-            "TRANSPARENT_HUGEPAGE",
-            "TRANSPARENT_HUGEPAGE_ALWAYS",
-            "TRANSPARENT_HUGEPAGE_MADVISE",
-            *(prefix + mode for mode in ("NEVER", "ALWAYS", "WITHIN_SIZE", "ADVISE")),
-        )
+        self.add_symbols("TRANSPARENT_HUGEPAGE")
+        self.add_choice("TRANSPARENT_HUGEPAGE_ALWAYS", "TRANSPARENT_HUGEPAGE_MADVISE")
+        self.add_choice(*(prefix + mode for mode in ("NEVER", "ALWAYS", "WITHIN_SIZE", "ADVISE")))
         cases = [
             (("--optimization-profile=server",), "ADVISE"),
             (("--optimization-profile=desktop",), "ADVISE"),

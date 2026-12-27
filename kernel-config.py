@@ -3133,28 +3133,6 @@ CHOICES = {
 }
 
 
-def without(names, sym):
-    return " ".join(name for name in names.split() if name != sym)
-
-
-def members(prefix, setting):
-    """Symbols of the Kconfig choice that a setting selects from, one for each value but keep and off."""
-    values = [value for value in CHOICES[setting].split() if value not in ("keep", "off")]
-    return " ".join(prefix + value.upper().replace("-", "") for value in values)
-
-
-THP_POLICIES = members("TRANSPARENT_HUGEPAGE_", "THP")
-THP_SHMEM_POLICIES = members("TRANSPARENT_HUGEPAGE_SHMEM_HUGE_", "THP_SHMEM")
-ZSWAP_COMPRESSORS = members("ZSWAP_COMPRESSOR_DEFAULT_", "ZSWAP_COMPRESSOR")
-ZRAM_COMPRESSORS = members("ZRAM_DEF_COMP_", "ZRAM_COMPRESSOR")
-CPU_FREQ_GOVERNORS = (
-    "CPU_FREQ_DEFAULT_GOV_CONSERVATIVE CPU_FREQ_DEFAULT_GOV_ONDEMAND CPU_FREQ_DEFAULT_GOV_PERFORMANCE "
-    "CPU_FREQ_DEFAULT_GOV_POWERSAVE CPU_FREQ_DEFAULT_GOV_SCHEDUTIL CPU_FREQ_DEFAULT_GOV_USERSPACE"
-)
-PREEMPT_MODELS = "PREEMPT_NONE PREEMPT_VOLUNTARY PREEMPT PREEMPT_LAZY"
-TICK_MODES = "HZ_PERIODIC NO_HZ_IDLE NO_HZ_FULL"
-DEBUG_INFO_FORMATS = "DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT DEBUG_INFO_DWARF4 DEBUG_INFO_DWARF5"
-BRANCH_PROFILERS = "PROFILE_ANNOTATED_BRANCHES PROFILE_ALL_BRANCHES"
 APPLICATIONS = [
     "desktop",
     "multimedia",
@@ -4039,10 +4017,15 @@ class KernelConfig:
         self.issues.extend(f"CONFIG_{s} is not defined in this kernel tree" for s in missing)
         return not missing
 
-    def choice(self, selected, names):
+    def others(self, sym):
+        """The other members of its Kconfig choice, as this tree declares it."""
+        return sorted(self.choices.get(sym, set()) - {sym})
+
+    def choice(self, selected, keep=()):
+        """Request a member of a Kconfig choice and turn off the others, except those to keep."""
         if not self.require(selected):
             return
-        others = [s for s in names.split() if s != selected and s in self.defined]
+        others = [s for s in self.others(selected) if s not in keep]
         for s in [selected, *others]:
             if s in self.protected and self.value(s) != ("y" if s == selected else "n"):
                 self.issues.append(f"choice CONFIG_{selected} conflicts with protected CONFIG_{s}")
@@ -4051,19 +4034,20 @@ class KernelConfig:
             self.request(s, "n")
         self.request(selected)
 
-    def protected_choice(self, names):
-        return any(s in self.protected and self.enabled(s) for s in names.split())
+    def protected_choice(self, sym):
+        """Whether the user protects the enabled member of this one's choice."""
+        return any(s in self.protected and self.enabled(s) for s in (sym, *self.others(sym)))
 
-    def select(self, selected, names):
+    def select(self, selected):
         """Like choice(), for a profile: it gives way to the user's own choice and tells whether it applied."""
         if (
             selected not in self.defined
             or selected in self.protected
             or self.overrides.get(selected) == "n"
-            or self.protected_choice(names)
+            or self.protected_choice(selected)
         ):
             return False
-        self.disable(without(names, selected))
+        self.disable(" ".join(self.others(selected)))
         self.enable(selected)
         return True
 
@@ -4090,22 +4074,20 @@ class KernelConfig:
         rt = mode == "rt"
         if rt and not self.require("PREEMPT_RT"):
             return
-        models = PREEMPT_MODELS
         if "PREEMPT_RT" in self.choices:
             # Linux 6.12 offers it as one more model; since 6.13 it is an option next to the model.
-            models += " PREEMPT_RT"
             if rt:
                 selected = "PREEMPT_RT"
         elif "PREEMPT_RT" in self.defined:
             self.request("PREEMPT_RT", "y" if rt else "n")
-        self.choice(selected, models)
+        self.choice(selected)
 
     def tick(self, mode):
         if mode == "keep":
             return
         if mode == "full":
             self.forget("TICK_CPU_ACCOUNTING", "VIRT_CPU_ACCOUNTING")
-        self.choice({"full": "NO_HZ_FULL", "idle": "NO_HZ_IDLE", "periodic": "HZ_PERIODIC"}[mode], TICK_MODES)
+        self.choice({"full": "NO_HZ_FULL", "idle": "NO_HZ_IDLE", "periodic": "HZ_PERIODIC"}[mode])
         if mode != "full" and not self.enabled("RCU_EXPERT"):
             self.forget("RCU_NOCB_CPU")
 
@@ -4118,7 +4100,7 @@ class KernelConfig:
                 "HAVE_VIRT_CPU_ACCOUNTING_GEN",
             )
         )
-        if "NO_HZ_IDLE" in self.defined and not self.protected_choice(TICK_MODES):
+        if "NO_HZ_IDLE" in self.defined and not self.protected_choice("NO_HZ_IDLE"):
             self.tick("full" if full else "idle")
         model = "keep"
         if profile == "server":
@@ -4155,7 +4137,7 @@ class KernelConfig:
                 or self.enabled("ARCH_HAS_PREEMPT_LAZY")
             ):
                 self.enable("PREEMPT_DYNAMIC")
-        if not self.protected_choice(f"{PREEMPT_MODELS} PREEMPT_RT"):
+        if not (self.protected_choice("PREEMPT") or self.protected_choice("PREEMPT_RT")):
             self.preemption(model)
 
     def balancing(self, mode):
@@ -4180,14 +4162,14 @@ class KernelConfig:
                 self.request("TRANSPARENT_HUGEPAGE", "n")
             elif self.require(selected):
                 self.request("TRANSPARENT_HUGEPAGE")
-                self.choice(selected, THP_POLICIES)
+                self.choice(selected)
         if o.THP_SHMEM != "keep":
             prefix = "TRANSPARENT_HUGEPAGE_SHMEM_HUGE_"
             selected = prefix + o.THP_SHMEM.upper()
             if self.require("TRANSPARENT_HUGEPAGE " + selected):
                 self.forget(prefix)
                 self.request("TRANSPARENT_HUGEPAGE")
-                self.choice(selected, THP_SHMEM_POLICIES)
+                self.choice(selected)
         self.toggle("LRU_GEN", o.LRU_GEN)
         self.toggle("LRU_GEN_ENABLED", o.LRU_GEN)
         if (o.ZSWAP != "keep" or o.ZSWAP_COMPRESSOR != "keep") and self.require("ZSWAP"):
@@ -4200,7 +4182,7 @@ class KernelConfig:
                 if o.ZSWAP == "on":
                     self.request("ZSWAP_DEFAULT_ON")
                 if o.ZSWAP_COMPRESSOR != "keep":
-                    self.choice("ZSWAP_COMPRESSOR_DEFAULT_" + o.ZSWAP_COMPRESSOR.upper(), ZSWAP_COMPRESSORS)
+                    self.choice("ZSWAP_COMPRESSOR_DEFAULT_" + o.ZSWAP_COMPRESSOR.upper())
         if (o.ZRAM != "keep" or o.ZRAM_COMPRESSOR != "keep") and self.require("ZRAM"):
             mode = o.ZRAM
             if mode == "keep":
@@ -4215,7 +4197,7 @@ class KernelConfig:
                     selected = "ZRAM_DEF_COMP_" + suffix
                     if self.require(f"{backend} {selected}"):
                         self.request(backend)
-                        self.choice(selected, ZRAM_COMPRESSORS)
+                        self.choice(selected)
         self.balancing(o.NUMA_BALANCING)
         partition = o.KMALLOC_PARTITION
         if partition == "keep":
@@ -4226,7 +4208,7 @@ class KernelConfig:
                 self.request("KMALLOC_PARTITION_CACHES", "n")
             elif self.require(selected):
                 self.request("KMALLOC_PARTITION_CACHES")
-                self.choice(selected, "KMALLOC_PARTITION_RANDOM KMALLOC_PARTITION_TYPED")
+                self.choice(selected)
         elif partition == "typed":
             self.issues.append("typed kmalloc partitioning is not supported by this kernel")
         else:
@@ -4243,13 +4225,7 @@ class KernelConfig:
             if tcp == "bbr":
                 self.request("NET_SCHED")
                 self.request("NET_SCH_FQ")
-            self.choice(
-                selected,
-                (
-                    "DEFAULT_BIC DEFAULT_CUBIC DEFAULT_HTCP DEFAULT_HYBLA DEFAULT_VEGAS DEFAULT_VENO "
-                    "DEFAULT_WESTWOOD DEFAULT_DCTCP DEFAULT_CDG DEFAULT_BBR DEFAULT_RENO"
-                ),
-            )
+            self.choice(selected)
         qdisc = self.options.DEFAULT_QDISC
         selected = "DEFAULT_" + qdisc.upper()
         if qdisc == "keep" or not self.require(f"NET_SCH_DEFAULT {selected}"):
@@ -4262,19 +4238,13 @@ class KernelConfig:
         if self.require(" ".join(required)):
             for sym in ("NET", "NET_SCHED", *required, "NET_SCH_DEFAULT"):
                 self.request(sym)
-            self.choice(
-                selected,
-                "DEFAULT_FQ DEFAULT_CODEL DEFAULT_FQ_CODEL DEFAULT_FQ_PIE DEFAULT_SFQ DEFAULT_PFIFO_FAST",
-            )
+            self.choice(selected)
 
     def explicit_controls(self):
         o = self.options
         self.toggle("SCHED_CACHE", o.SCHED_CACHE)
         if o.KERNEL_COMPRESSION != "keep":
-            self.choice(
-                "KERNEL_" + o.KERNEL_COMPRESSION.upper(),
-                " ".join("KERNEL_" + f.upper() for f in FORMATS),
-            )
+            self.choice("KERNEL_" + o.KERNEL_COMPRESSION.upper())
         if o.INITRD_COMPRESSION == "auto":
             for sym in self.required_initrd:
                 self.request(sym)
@@ -4342,7 +4312,7 @@ class KernelConfig:
             restored |= value != "n" and self.value(sym) == "n"
             if value == "y" and sym in self.choices:
                 # With two members on, olddefconfig keeps the last one of the file, whichever was requested.
-                self.choice(sym, " ".join(sorted(self.choices[sym] - self.overrides.keys())))
+                self.choice(sym, keep=self.overrides)
             else:
                 self.request(sym, value)
         if restored:
@@ -4490,7 +4460,7 @@ class KernelConfig:
             self.enable("SWAP")
             if o.ZSWAP != "off":
                 self.enable("ZSWAP ZSWAP_DEFAULT_ON")
-                self.select("ZSWAP_COMPRESSOR_DEFAULT_LZO", ZSWAP_COMPRESSORS)
+                self.select("ZSWAP_COMPRESSOR_DEFAULT_LZO")
         if o.PRUNE_SANITIZERS:
             self.disable(
                 "KASAN KASAN_GENERIC KASAN_HW_TAGS KASAN_SW_TAGS KCOV KCSAN DEBUG_KMEMLEAK MEMTEST UBSAN "
@@ -4566,13 +4536,13 @@ class KernelConfig:
             )
 
         if (o.PRUNE_DEBUG_TRACE or o.PRUNE_COVERAGE) and self.enabled("DEBUG_KERNEL"):
-            self.select("DEBUG_INFO_NONE", DEBUG_INFO_FORMATS)
+            self.select("DEBUG_INFO_NONE")
         if (
             (o.PRUNE_COVERAGE or o.PRUNE_OBSERVABILITY or o.PRUNE_DEBUG_TRACE)
             and self.enabled("FTRACE")
             and self.overrides.get("FTRACE") != "n"
         ):
-            self.select("BRANCH_PROFILE_NONE", BRANCH_PROFILERS)
+            self.select("BRANCH_PROFILE_NONE")
         if o.PRUNE_RUNTIME_VERIFICATION or o.PRUNE_OBSERVABILITY or o.PRUNE_DEBUG_TRACE:
             self.disable("RV")
         if o.PRUNE_HARDENING:
@@ -4585,10 +4555,8 @@ class KernelConfig:
                     "RANDOM_KMALLOC_CACHES SHUFFLE_PAGE_ALLOCATOR SLAB_FREELIST_HARDENED SLAB_FREELIST_RANDOM"
                 ),
             )
-            if not self.protected_choice("INIT_STACK_ALL_ZERO INIT_STACK_ALL_PATTERN"):
-                self.enable("INIT_STACK_NONE")
-            if not self.protected_choice("RANDSTRUCT_FULL RANDSTRUCT_PERFORMANCE"):
-                self.enable("RANDSTRUCT_NONE")
+            self.select("INIT_STACK_NONE")
+            self.select("RANDSTRUCT_NONE")
 
     def prefer(self, sym):
         if self.overrides.get(sym) != "n" and self.available(sym):
@@ -4605,21 +4573,21 @@ class KernelConfig:
         locked = self.protected | self.overrides.keys()
         if (
             self.enabled("UNWINDER_FRAME_POINTER")
-            and not locked.intersection(["UNWINDER_ORC", "UNWINDER_FRAME_POINTER", "UNWINDER_GUESS"])
+            and not locked.intersection(["UNWINDER_ORC", *self.others("UNWINDER_ORC")])
             and self.available("UNWINDER_ORC")
         ):
-            self.choice("UNWINDER_ORC", "UNWINDER_FRAME_POINTER UNWINDER_GUESS")
+            self.choice("UNWINDER_ORC")
         if self.available("CRC_OPTIMIZATIONS"):
             self.enable("CRC_OPTIMIZATIONS")
         if self.overrides.get("RAID6_PQ") != "n":
             self.prefer("RAID6_PQ_BENCHMARK")
-        crc = "CRC32_SLICEBY8 CRC32_SLICEBY4 CRC32_SARWATE CRC32_BIT"
+        slower = self.others("CRC32_SLICEBY8")
         if (
             self.values.get("CRC32", "y") != "n"
-            and not locked.intersection(crc.split())
-            and any(self.enabled(s) for s in crc.split()[1:])
+            and not locked.intersection(["CRC32_SLICEBY8", *slower])
+            and any(self.enabled(s) for s in slower)
         ):
-            self.select("CRC32_SLICEBY8", crc)
+            self.select("CRC32_SLICEBY8")
         if self.overrides.get("BPF_JIT") != "n":
             self.prefer("BPF_JIT")
             self.prefer("BPF_JIT_ALWAYS_ON")
@@ -4647,8 +4615,8 @@ class KernelConfig:
         selected = "HZ_" + hz
         if selected in self.defined:
             if explicit:
-                self.choice(selected, " ".join(choices))
-            elif not self.select(selected, " ".join(choices)):
+                self.choice(selected)
+            elif not self.select(selected):
                 return
         elif choices or "HZ" not in self.defined:
             self.issues.append(f"TIMER_HZ={hz} is unavailable in this kernel configuration")
@@ -4679,7 +4647,7 @@ class KernelConfig:
         self.scheduler(name)
         suffix = "SCHEDUTIL" if name == "desktop" else "PERFORMANCE"
         governor = f"CPU_FREQ_GOV_{suffix}"
-        self.select(f"CPU_FREQ_DEFAULT_GOV_{suffix}", CPU_FREQ_GOVERNORS)
+        self.select(f"CPU_FREQ_DEFAULT_GOV_{suffix}")
         if name == "realtime":
             self.forget("ZSWAP")
             self.disable("KSM PSI PSI_DEFAULT_DISABLED SCHED_AUTOGROUP WQ_POWER_EFFICIENT_DEFAULT ZSWAP")
@@ -4723,19 +4691,19 @@ class KernelConfig:
             if self.available("WQ_POWER_EFFICIENT_DEFAULT"):
                 self.enable("WQ_POWER_EFFICIENT_DEFAULT")
         self.prefer("SLUB_CPU_PARTIAL")
-        self.select("TRANSPARENT_HUGEPAGE_MADVISE", THP_POLICIES)
+        self.select("TRANSPARENT_HUGEPAGE_MADVISE")
         # The madvise policy only reaches memfd and other shared memory when shmem follows the hint too.
-        self.select("TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE", THP_SHMEM_POLICIES)
+        self.select("TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE")
         self.enable("PERSISTENT_HUGE_ZERO_FOLIO RSEQ_SLICE_EXTENSION")
         if o.ZSWAP != "off":
             self.enable("ZSWAP_SHRINKER_DEFAULT_ON")
             for fmt in ("ZSTD", "LZ4") if name == "server" else ("LZ4", "ZSTD"):
                 selected = "ZSWAP_COMPRESSOR_DEFAULT_" + fmt
                 if selected in self.defined:
-                    self.select(selected, ZSWAP_COMPRESSORS)
+                    self.select(selected)
                     break
         if not self.enabled("NO_HZ_FULL"):
-            self.select("TICK_CPU_ACCOUNTING", "VIRT_CPU_ACCOUNTING_GEN VIRT_CPU_ACCOUNTING_NATIVE")
+            self.select("TICK_CPU_ACCOUNTING")
         if name == "server":
             if self.value("FW_LOADER") != "n":
                 self.enable("FW_LOADER_COMPRESS FW_LOADER_COMPRESS_XZ FW_LOADER_COMPRESS_ZSTD")
