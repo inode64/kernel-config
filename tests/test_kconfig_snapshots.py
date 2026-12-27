@@ -9,12 +9,17 @@ from unittest.mock import patch
 
 from script import SCRIPT, kernel_config
 
-SNAPSHOTS = sorted(path for path in SCRIPT.parent.glob("linux-*") if (path / "Kconfig").is_file())
-
 
 def release(snapshot):
-    """(7, 4) for linux-7.4-rc7: download-kconfig.py moves on to newer releases of each branch."""
+    """(7, 4) for linux-7.4-rc7: download-kconfig.py moves on to newer releases of each series."""
     return tuple(int(number) for number in re.findall(r"\d+", snapshot.name)[:2])
+
+
+# Oldest first. A release comes after its candidates, which may still be next to it.
+SNAPSHOTS = sorted(
+    (path for path in SCRIPT.parent.glob("linux-*") if (path / "Kconfig").is_file()),
+    key=lambda path: (release(path), "-rc" not in path.name, path),
+)
 
 
 @functools.cache
@@ -135,7 +140,7 @@ class SnapshotTests(unittest.TestCase):
                 self.assertTrue({"INIT_STACK_ALL_ZERO", "RANDSTRUCT_FULL"} <= hardening)
 
     def test_readme_lists_the_symbols_removed_after_the_oldest_release(self):
-        oldest, *_, newest = [metadata(snapshot, "x86").defined for snapshot in sorted(SNAPSHOTS, key=release)]
+        oldest, *_, newest = [metadata(snapshot, "x86").defined for snapshot in SNAPSHOTS]
         # A string made only of names is a list of symbols, not a message.
         used = {
             name
