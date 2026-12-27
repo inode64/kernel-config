@@ -1279,6 +1279,7 @@ removed later:
 | `CRYPTO_SHA1_SSSE3`, `CRYPTO_SHA512_SSSE3` | 6.16 | the SHA libraries pick the fastest code themselves |
 | `CRYPTO_CURVE25519` | 6.17 | `CRYPTO_LIB_CURVE25519`, promptless and selected by `WIREGUARD` |
 | `CRYPTO_POLYVAL`, `CRYPTO_POLYVAL_CLMUL_NI` | 6.18 | none (moved to the crypto library) |
+| `DEBUG_FS_DISALLOW_MOUNT` | 6.18 | none (`DEBUG_FS_ALLOW_ALL` and `DEBUG_FS_ALLOW_NONE` remain) |
 | `NFS_V4_1` | 6.19 | folded into `NFS_V4`; `NFS_V4_2` remains |
 | `FB_HYPERV` | 6.19 | `DRM_HYPERV` (the `hyperv` host type keeps whichever exists) |
 | `SLUB_CPU_PARTIAL` | 6.19 | none (slab sheaves replace per-CPU partial slabs) |

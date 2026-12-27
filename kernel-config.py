@@ -97,7 +97,7 @@ def issue(status, message, *, root=False):
 def shell_literals(path, keys):
     """Accept literal assignments only. Shell expressions are never evaluated."""
     result = {}
-    for number, line in enumerate(Path(path).read_text().splitlines(), 1):
+    for number, line in enumerate(Path(path).read_text(errors="replace").splitlines(), 1):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -391,7 +391,7 @@ def bootloader_images(root):
     """
     root = Path(root)
     try:
-        words = (root / "proc/cmdline").read_text().split()
+        words = (root / "proc/cmdline").read_text(errors="replace").split()
         release = (root / "proc/sys/kernel/osrelease").read_text().strip()
     except OSError:
         return [], []
@@ -701,7 +701,8 @@ class Inspector:
             result["notes"].append("Root coverage not checked: /proc/self/mountinfo is unavailable")
             return None
         source = None
-        for line in mountinfo.read_text().splitlines():
+        # A mount point can have any bytes in its name.
+        for line in mountinfo.read_text(errors="replace").splitlines():
             fields, separator, tail = line.partition(" - ")
             fields, tail = fields.split(), tail.split()
             if separator and len(fields) >= 5 and fields[4] == "/" and len(tail) >= 2:
@@ -784,7 +785,7 @@ class Inspector:
         conf = self.path("/etc/mdadm.conf")
         if not conf.is_file():
             return False
-        for line in conf.read_text().splitlines():
+        for line in conf.read_text(errors="replace").splitlines():
             if re.match(r"\s*ARRAY\b", line):
                 for match in re.finditer(r"\bUUID=([0-9a-fA-F:-]+)", line):
                     if re.sub(r"[^0-9a-f]", "", match[1].lower()) == wanted:
@@ -1748,7 +1749,7 @@ def _serial_driver_names_pci_id(kernel_srcdir, device_id):
 def serial_ports(host, kernel_srcdir):
     """Detect native UARTs; USB serial and virtual terminals are separate stacks."""
     try:
-        cmdline = host.path("/proc/cmdline").read_text()
+        cmdline = host.path("/proc/cmdline").read_text(errors="replace")
         consoles = host.path("/proc/consoles").read_text().splitlines()
         for arg in cmdline.split():
             key, _, value = arg.partition("=")
@@ -3436,7 +3437,8 @@ def unmet_terms(expr, values, depth=0):
     if re.fullmatch(r"!?\w+", expr) and expr not in ("n", "y", "m"):
         sym = expr.removeprefix("!")
         value = values.get(sym, "n")
-        if (value == "n") != expr.startswith("!"):
+        # A module does not stop "!SYM": in Kconfig !m is m.
+        if value == ("y" if expr.startswith("!") else "n"):
             return [f"{sym}={value}"]
     return []
 
@@ -3458,6 +3460,15 @@ def show_changes(before, after):
             count += 1
     if not count:
         print("No changes.")
+
+
+# Room for the files that a compiler test makes, or for a new and an old copy of a large .config.
+KCONFIG_SPACE = 1 << 20
+
+
+def build_directory(tree):
+    """Where make runs, and with it the compiler tests of Kconfig."""
+    return tree / os.getenv("KBUILD_OUTPUT", "")
 
 
 def commit_config(original, work, baseline):
@@ -3515,7 +3526,12 @@ PRUNE_PATTERNS = {
             "DEBUG_INFO_NONE",
             "DEBUG_INFO_COMPRESSED_NONE",
             "BRANCH_PROFILE_NONE",
+            # Who can open debugfs: without one of them Kconfig goes back to everyone.
+            "DEBUG_FS_ALLOW_ALL",
             "DEBUG_FS_ALLOW_NONE",
+            "DEBUG_FS_DISALLOW_MOUNT",
+            # Calculates the versions of module symbols.
+            "GENDWARFKSYMS",
         ),
     ),
     "HARDENING": (
@@ -3990,6 +4006,13 @@ class KernelConfig:
                 commit_config(self.original, self.work, baseline)
 
     def refresh(self):
+        # Kconfig reads a compiler test that finds the disk full as "not supported", and does not check its own output.
+        for folder in (build_directory(self.tree), self.work.parent):
+            try:
+                with tempfile.TemporaryFile(dir=folder) as probe:
+                    probe.write(bytes(KCONFIG_SPACE))
+            except OSError as exc:
+                raise ValueError(f"Cannot write in {folder}: {exc.strerror}") from None
         subprocess.run(
             ["make", f"KCONFIG_CONFIG={self.work}", "olddefconfig"],
             cwd=self.tree,
@@ -4006,8 +4029,8 @@ class KernelConfig:
     def enabled(self, sym):
         return self.value(sym) == "y"
 
-    def available(self, sym):
-        return sym in self.defined and not any(unmet_terms(expr, self.values) for expr in self.depends[sym])
+    def available(self, sym, values=None):
+        return sym in self.defined and not any(unmet_terms(expr, values or self.values) for expr in self.depends[sym])
 
     def set_value(self, sym, value, *, explicit=False):
         """Preserve existing modules for profile requests. Explicit requests require an exact match."""
@@ -4454,16 +4477,21 @@ class KernelConfig:
         planned = set(targets) - self.protected
         # Keeping an enabled selector can in turn keep the symbols it selects.
         while True:
+            values = self.values | dict.fromkeys(planned, "n")
             retained = set()
             for sym in sorted(planned):
                 for selector in self.selectors[sym]:
-                    if selector not in planned and self.value(selector) != "n":
+                    if selector not in planned and self.value(selector) != "n" and self.available(selector, values):
                         print(f"Retaining CONFIG_{sym}: selected by enabled CONFIG_{selector}")
                         retained.add(sym)
                         break
             if not retained:
                 return planned
             planned -= retained
+
+    def drop(self, names):
+        """Turn off the symbols of a pruning list, except those that an enabled feature selects."""
+        self.disable(" ".join(self.unselected(names.split())))
 
     def prune(self, group, fixed):
         targets, inverse = set(), set()
@@ -4567,7 +4595,7 @@ class KernelConfig:
                 self.prune(group, fixed)
         if o.PRUNE_OBSERVABILITY:
             print("==> Aggressive mode: disabling tracing/observability")
-            self.disable(
+            self.drop(
                 "DYNAMIC_FTRACE BLK_DEV_IO_TRACE DEBUG_FS FTRACE FUNCTION_GRAPH_TRACER FUNCTION_TRACER "
                 "HIST_TRIGGERS IRQSOFF_TRACER KPROBE_EVENTS MAGIC_SYSRQ PREEMPT_TRACER "
                 "PROFILE_ALL_BRANCHES SCHED_TRACER STACK_TRACER TRACEPOINTS TRACING UPROBE_EVENTS"
@@ -4583,9 +4611,9 @@ class KernelConfig:
             )
             self.migrate_legacy()
         if o.PRUNE_BPF:
-            self.disable("DEBUG_INFO_BTF KPROBES")
+            self.drop("DEBUG_INFO_BTF KPROBES")
         if o.PRUNE_COMPAT32:
-            self.disable("IA32_EMULATION")
+            self.drop("IA32_EMULATION")
         if o.PRUNE_DEBUG_TRACE:
             self.prune(
                 "DEBUG_TRACE",
@@ -4660,7 +4688,6 @@ class KernelConfig:
             self.select("CRC32_SLICEBY8")
         if not self.refused("BPF_JIT"):
             self.prefer("BPF_JIT")
-            self.prefer("BPF_JIT_ALWAYS_ON")
         if "NET" not in self.defined or self.enabled("NET"):
             for sym in ("PCPU_DEV_REFCNT", "BQL", "RPS"):
                 self.prefer(sym)
@@ -5140,7 +5167,7 @@ class KernelConfig:
         }
         all_guest = set(" ".join([common, *drivers.values(), *optional.values(), "DRM_HYPERV FB_HYPERV"]).split())
         if target == "baremetal":
-            self.disable(" ".join(all_guest))
+            self.disable(self.visible(" ".join(all_guest)))
             return
         if target not in drivers:
             print("==> Could not detect host type; use HOST_TYPE=baremetal, qemu, vmware, hyperv, or virtualbox")
@@ -5152,7 +5179,7 @@ class KernelConfig:
         }.get(target, "SCSI SCSI_LOWLEVEL")
         self.parents(self.visible(f"{parents} {common} {drivers[target]}"))
         self.enable(self.visible(drivers[target]))
-        self.disable(" ".join(all_guest - keep))
+        self.disable(self.visible(" ".join(all_guest - keep)))
 
         def follow(sym, parent):
             if parent not in self.defined or self.enabled(parent):
@@ -5211,14 +5238,18 @@ class KernelConfig:
             )
             return
         if mode == "on":
-            self.enable("TCG_TPM HW_RANDOM_TPM TCG_TIS_CORE TCG_TIS TCG_CRB TCG_VTPM_PROXY")
-            return
-        transports, versions = self.tpm_transports(devices)
-        if not transports:
-            transports.update(("TCG_TIS_CORE", "TCG_TIS"))
-            if versions - {"1"}:
-                transports.add("TCG_CRB")
-        self.enable("TCG_TPM HW_RANDOM_TPM " + " ".join(transports))
+            self.enable("TCG_TPM TCG_TIS_CORE TCG_TIS TCG_CRB TCG_VTPM_PROXY")
+        else:
+            transports, versions = self.tpm_transports(devices)
+            if not transports:
+                transports.update(("TCG_TIS_CORE", "TCG_TIS"))
+                if versions - {"1"}:
+                    transports.add("TCG_CRB")
+            self.enable("TCG_TPM " + " ".join(transports))
+        # The TPM as a source of HW_RANDOM, which cannot be a module when TCG_TPM is built in.
+        chip = self.value("TCG_TPM")
+        if chip != "n" and self.value("HW_RANDOM") in ("y", chip):
+            self.enable("HW_RANDOM_TPM")
 
     def tpm_transports(self, devices):
         h = self.host
@@ -5376,9 +5407,7 @@ class KernelConfig:
         if o.IOMMU_SUPPORT != "none" and self.x86:
             print(f"==> Applying IOMMU support profile: {o.IOMMU_SUPPORT}")
             if o.IOMMU_SUPPORT == "off":
-                self.disable(
-                    "AMD_IOMMU INTEL_IOMMU IOMMUFD IOMMUFD_DRIVER IOMMU_DMA IOMMU_SVA IOMMU_IOPF IOMMU_SUPPORT"
-                )
+                self.disable("AMD_IOMMU INTEL_IOMMU IOMMUFD IOMMU_SUPPORT")
             else:
                 self.enable("IOMMU_SUPPORT IOMMUFD IOMMU_DMA")
                 if self.target_vendor != "unknown":
@@ -5389,6 +5418,10 @@ class KernelConfig:
                         )
         if o.NR_CPUS.isdigit() and "NR_CPUS" in self.defined:
             n = int(o.NR_CPUS)
+            # MAXSMP fixes the value at 8192. Without it, and without CPUMASK_OFFSTACK that it selects, the most is 512.
+            if n <= 512 and self.enabled("MAXSMP"):
+                self.disable("MAXSMP")
+                self.refresh()
             for sym, clamp in (
                 ("NR_CPUS_RANGE_BEGIN", max),
                 ("NR_CPUS_RANGE_END", min),
@@ -5748,7 +5781,7 @@ class KernelConfig:
             ),
         ):
             if flag:
-                self.disable(" ".join(self.unselected(names.split())))
+                self.drop(names)
         if o.applications:
             self.applications(o.applications)
         self.explicit_controls()
@@ -5758,6 +5791,9 @@ class KernelConfig:
             self.native_arch()
         if o.NATIVE_CPU in ("on", "auto"):
             self.acceleration()
+        if o.OPTIMIZATION_PROFILE != "none":
+            # It needs BPF_SYSCALL, which an application can enable after the profile.
+            self.prefer("BPF_JIT_ALWAYS_ON")
         if o.OPTIMIZATION_PROFILE == "server" and self.enabled("MEMORY_FAILURE"):
             self.prefer("ACPI_APEI_MEMORY_FAILURE")
             if self.enabled("X86_MCE") and "RAS_CEC" in self.defined:
@@ -6218,7 +6254,7 @@ def main(argv):
         raise ValueError(f"Config is not a readable regular file: {original}")
     # Kconfig tests the compiler in a directory it creates where make runs, and reads a failure as "not supported":
     # without write access the result loses the stack protector and the CPU mitigations.
-    build = tree / os.getenv("KBUILD_OUTPUT", "")
+    build = build_directory(tree)
     if not os.access(build, os.W_OK | os.X_OK):
         raise ValueError(
             f"Kernel build directory must be writable, even for a dry run: {build} "

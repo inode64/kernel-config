@@ -146,6 +146,23 @@ class ScriptTests(unittest.TestCase):
                 self.assertEqual(outside.read_text(), self.baseline)
         self.assert_success(self.run_script(str(outside), "--dry-run", env={"KBUILD_OUTPUT": str(output)}))
 
+    def test_a_disk_without_space_stops_the_run_before_make(self):
+        # Kconfig would take a compiler test that cannot write for an unsupported option, and then drop the mitigations.
+        for args in ((), ("--dry-run",)):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    ["bash", "-c", 'ulimit -f 512; exec "$@"', "bash", str(self.script), str(self.tree), *args],
+                    env=self.env,
+                    text=True,
+                    capture_output=True,
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"Error: Cannot write in {self.tree}", result.stderr)
+                self.assertFalse((self.root / "make.log").exists())
+                self.assert_untouched()
+
     def test_idxd_auto_distinguishes_negative_incomplete_and_bound_hosts(self):
         self.add_symbols("X86", "MODULES", "DMADEVICES", "INTEL_IOATDMA")
         self.add_symbols("INTEL_IDXD", kind="tristate")
@@ -2188,6 +2205,59 @@ config HID_LED
         self.assert_symbol("OPENVSWITCH", "y")
         self.assert_symbol("MPLS", "y")
 
+    def test_every_fixed_prune_list_keeps_symbols_selected_by_enabled_features(self):
+        self.add_kconfig("""
+            config KGDB_HONOUR_BLOCKLIST
+            \tbool "KGDB: use kprobe blocklist to prohibit unsafe breakpoints"
+            \tselect KPROBES
+            config KPROBES
+            \tbool "Kprobes"
+            config KGDB_SERIAL_CONSOLE
+            \ttristate "KGDB: use kgdb over the serial console"
+            \tselect MAGIC_SYSRQ
+            config MAGIC_SYSRQ
+            \tbool "Magic SysRq key"
+        """)
+        for option, sym, selector in (
+            ("--prune-bpf", "KPROBES", "KGDB_HONOUR_BLOCKLIST"),
+            ("--prune-observability", "MAGIC_SYSRQ", "KGDB_SERIAL_CONSOLE"),
+        ):
+            with self.subTest(option=option):
+                self.set_baseline_symbols(**{sym: "y", selector: "y"})
+                result = self.run_script("--strict", option)
+                self.assert_success(result)
+                self.assertIn(f"Retaining CONFIG_{sym}: selected by enabled CONFIG_{selector}", result.stdout)
+                self.assert_symbol(sym, "y")
+                self.set_baseline_symbols(**{sym: "y", selector: "n"})
+                self.assert_success(self.run_script("--strict", option))
+                self.assert_symbol(sym, "n")
+
+    def test_a_selector_that_goes_away_with_the_prune_keeps_nothing(self):
+        self.add_kconfig("""
+            config NOTIFIER_ERROR_INJECTION
+            \ttristate "Notifier errors"
+            \tdepends on TRACING
+            \tselect DEBUG_FS
+            config TRACING
+            \tbool "Tracing"
+            config DEBUG_FS
+            \tbool "Debug Filesystem"
+        """)
+        self.set_baseline_symbols(NOTIFIER_ERROR_INJECTION="m", TRACING="y", DEBUG_FS="y")
+        result = self.run_script("--strict", "--prune-observability")
+        self.assert_success(result)
+        self.assertNotIn("Retaining CONFIG_DEBUG_FS", result.stdout)
+        self.assert_symbol("DEBUG_FS", "n")
+
+    def test_debug_trace_pruning_does_not_open_debugfs(self):
+        members = ("DEBUG_FS_ALLOW_ALL", "DEBUG_FS_DISALLOW_MOUNT", "DEBUG_FS_ALLOW_NONE")
+        self.add_choice(*members)
+        for chosen in members:
+            with self.subTest(chosen=chosen):
+                self.set_baseline_symbols(**{sym: "y" if sym == chosen else "n" for sym in members})
+                self.assert_success(self.run_script("--strict", "--prune-debug-trace"))
+                self.assert_symbol(chosen, "y")
+
     def test_debug_trace_pruning_keeps_the_iptables_raw_table(self):
         self.add_kconfig("""
             config IP_NF_RAW
@@ -2227,6 +2297,21 @@ config HID_LED
                 self.assert_symbol("TCG_TPM2_HMAC", baseline)
                 self.assertNotIn("CONFIG_TCG_TPM2_HMAC", result.stdout)
 
+    def test_tpm_is_a_random_source_only_where_kconfig_allows_it(self):
+        self.add_symbols("TCG_TPM", "HW_RANDOM", kind="tristate")
+        self.add_symbols("HW_RANDOM_TPM")
+        for chip, core, expected in (
+            ("y", "y", "y"),
+            ("y", "m", "n"),
+            ("m", "m", "y"),
+            ("m", "y", "y"),
+            ("y", "n", "n"),
+        ):
+            with self.subTest(chip=chip, core=core):
+                self.set_baseline_symbols(TCG_TPM=chip, HW_RANDOM=core, HW_RANDOM_TPM="n")
+                self.assert_success(self.run_script("--strict", "--tpm-support=on"))
+                self.assert_symbol("HW_RANDOM_TPM", expected)
+
     def test_tpm_transport_of_a_built_in_driver(self):
         # Without a module link, sysfs only has the name in the driver structure.
         host = Path(self.make_host_root()["KC_HOST_ROOT"])
@@ -2251,6 +2336,7 @@ config HID_LED
     def test_tpm_auto_detects_specific_transport_without_forcing_vtpm_proxy(self):
         self.add_symbols(
             "TCG_TPM",
+            "HW_RANDOM",
             "HW_RANDOM_TPM",
             "TCG_TIS_CORE",
             "TCG_TIS",
@@ -2263,6 +2349,7 @@ config HID_LED
         )
         base = dict(
             TCG_TPM="n",
+            HW_RANDOM="y",
             HW_RANDOM_TPM="n",
             TCG_TIS_CORE="n",
             TCG_TIS="n",
@@ -2510,6 +2597,11 @@ config HID_LED
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         self.assert_symbol("BPF_JIT", "y")
         self.assert_symbol("BPF_JIT_ALWAYS_ON", "y")
+        # An application can bring BPF_SYSCALL after the profile.
+        self.set_baseline_symbols(BPF="y", HAVE_EBPF_JIT="y", BPF_SYSCALL="n", BPF_JIT="n", BPF_JIT_ALWAYS_ON="n")
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server", "--applications=docker"))
+        self.assert_symbol("BPF_SYSCALL", "y")
+        self.assert_symbol("BPF_JIT_ALWAYS_ON", "y")
         # Without BPF_SYSCALL, classic BPF JIT is still enabled without BPF_JIT_ALWAYS_ON.
         self.set_baseline_symbols(BPF="y", HAVE_EBPF_JIT="y", BPF_SYSCALL="n", BPF_JIT="n", BPF_JIT_ALWAYS_ON="n")
         self.assert_success(self.run_script("--strict", "--optimization-profile=desktop"))
@@ -2679,8 +2771,12 @@ config HID_LED
         self.assert_symbol("VIRT_DRIVERS", "y")
         self.assert_symbol("VBOXGUEST", "y")
         self.assert_symbol("VBOXSF_FS", "y")
-        self.set_baseline_symbols(SCSI_LOWLEVEL="y", VIRT_DRIVERS="y")
-        self.assert_success(self.run_script("--strict", "--host-type=baremetal"))
+        # A symbol without a prompt follows the drivers that select it, which may stay.
+        self.set_baseline_symbols(SCSI_LOWLEVEL="y", VIRT_DRIVERS="y", VIRTIO="y", KVM_GUEST="y")
+        result = self.run_script("--strict", "--host-type=baremetal")
+        self.assert_success(result)
+        self.assertNotIn("Disabling: CONFIG_VIRTIO\n", result.stdout)
+        self.assert_symbol("KVM_GUEST", "n")
         self.assert_symbol("SCSI_LOWLEVEL", "y")
         self.assert_symbol("VIRT_DRIVERS", "y")
 

@@ -121,7 +121,10 @@ class SnapshotTests(unittest.TestCase):
                         "DEBUG_INFO_NONE",
                         "DEBUG_INFO_COMPRESSED_NONE",
                         "BRANCH_PROFILE_NONE",
+                        "DEBUG_FS_ALLOW_ALL",
                         "DEBUG_FS_ALLOW_NONE",
+                        "DEBUG_FS_DISALLOW_MOUNT",
+                        "GENDWARFKSYMS",
                     }
                     & debug
                 )

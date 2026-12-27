@@ -180,6 +180,17 @@ class KernelIntegrationTests(unittest.TestCase):
         )
         self.assert_values(**current, HZ="1000")
 
+    def test_real_cpu_limit_replaces_maxsmp(self):
+        """MAXSMP hides the limit and fixes it at 8192."""
+        self.prepare_baseline(DEBUG_KERNEL="y", DEBUG_PER_CPU_MAPS="n", MAXSMP="y")
+        baseline = self.config.read_bytes()
+        # Without MAXSMP the limit cannot go over 512.
+        for asked, maxsmp, limit in ((16, "n", "16"), (512, "n", "512"), (1000, "y", "8192")):
+            with self.subTest(asked=asked):
+                self.config.write_bytes(baseline)
+                self.assert_success(self.run_script("--strict", f"--nr-cpus={asked}"))
+                self.assert_values(MAXSMP=maxsmp, NR_CPUS=limit)
+
     def test_real_profiles_accept_a_disabled_model_or_tick(self):
         """Kconfig picks another member itself, which the profile must not have turned off."""
         self.prepare_baseline(EXPERT="y")
@@ -1582,6 +1593,20 @@ class KernelIntegrationTests(unittest.TestCase):
         self.prepare_baseline(HYPERVISOR_GUEST="y", X86_X2APIC="n")
         self.assert_success(self.run_script("--strict", "--optimization-profile=server", "--iommu-support=off"))
         self.assert_values(HYPERVISOR_GUEST="y", IOMMU_SUPPORT="n", X86_X2APIC="y")
+
+    def test_real_symbols_without_a_prompt_do_not_reject_the_options_that_leave_their_selector(self):
+        self.prepare_baseline(HYPERVISOR_GUEST="y", PARAVIRT="y", XEN="y", REMOTEPROC="y")
+        baseline = self.config.read_bytes()
+        for host_type, guest in (("baremetal", "n"), ("vmware", "y")):
+            with self.subTest(host_type=host_type):
+                self.config.write_bytes(baseline)
+                self.assert_success(self.run_script("--strict", f"--host-type={host_type}"))
+                self.assert_values(HYPERVISOR_GUEST=guest, XEN=guest, PARAVIRT_CLOCK=guest, KVM_GUEST="n", VIRTIO="y")
+        self.prepare_baseline(
+            IOMMU_SUPPORT="y", VFIO="m", VFIO_PCI="m", MLX5_CORE="m", MLX5_CORE_EN="y", MLX5_VFIO_PCI="m"
+        )
+        self.assert_success(self.run_script("--strict", "--iommu-support=off"))
+        self.assert_values(IOMMU_SUPPORT="n", MLX5_VFIO_PCI="m", IOMMUFD_DRIVER="y")
 
     def test_real_guest_host_types_pass_strict_mode(self):
         for host_type, expected in [

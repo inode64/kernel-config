@@ -520,6 +520,18 @@ class RootCoverageTests(InspectorCase):
             ["CONFIG_DM_CRYPT must be y or m for the root device (/dev/mapper/vg-root cryptroot)"],
         )
 
+    def test_host_text_that_is_not_utf8_does_not_hide_the_root(self):
+        self.fake_root_device("/dev/md127", [("md127", "md", {})])
+        with (self.root / "proc/self/mountinfo").open("ab") as stream:
+            stream.write("40 26 8:17 / /media/Música rw - vfat /dev/sdb1 rw\n".encode("latin-1"))
+        (self.root / "proc/cmdline").write_bytes("BOOT_IMAGE=/vmlinuz-1 root=LABEL=Raíz\n".encode("latin-1"))
+        self.write("proc/sys/kernel/osrelease", "1\n")
+        self.write("boot/grub/grub.cfg", "linux /vmlinuz-1\ninitrd /intel-uc.img\n")
+        self.write("boot/intel-uc.img", "")
+        result = self.evaluate(self.ugrd('modules = ["ugrd.fs.mdraid"]'), **self.kernel_md())
+        self.assertEqual((result["status"], result["root"]["layers"][0]["type"]), ("compatible", "md"))
+        self.assertEqual(check.bootloader_images(self.root)[0], [self.root / "boot/intel-uc.img"])
+
     def test_verity_and_integrity_layers_need_their_own_target(self):
         for source, kind, target in (("usr", "verity", "DM_VERITY"), ("root_dif", "integrity", "DM_INTEGRITY")):
             with self.subTest(kind=kind):

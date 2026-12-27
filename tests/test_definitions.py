@@ -149,6 +149,12 @@ class SourceTreeTests(unittest.TestCase):
             with self.subTest(expr=expr):
                 self.assertEqual(kernel_config.unmet_terms(expr, {"YES": "y"}), unmet)
 
+    def test_a_module_meets_a_dependency_and_its_negation(self):
+        for value, met, negated in (("y", [], ["SYM=y"]), ("m", [], []), ("n", ["SYM=n"], [])):
+            with self.subTest(value=value):
+                self.assertEqual(kernel_config.unmet_terms("SYM", {"SYM": value}), met)
+                self.assertEqual(kernel_config.unmet_terms("!SYM", {"SYM": value}), negated)
+
 
 def readme_commands():
     """(command, arguments) of every kernel-config.py or profile run in the README's bash blocks."""
