@@ -417,19 +417,7 @@ class HardwareTests(unittest.TestCase):
             self.write(f"sys/bus/usb/devices/1-{idx}:1.0/bInterfaceSubClass", sub + "\n")
             self.write(f"sys/bus/usb/devices/1-{idx}:1.0/bInterfaceProtocol", proto + "\n")
         self.write("sys/bus/scsi/devices/1:0:0:0/type", "1\n")
-        for idx, uuid in enumerate(
-            (
-                "mpath-36001405test",
-                "INTEGRITY-test",
-                "LVM-vg-tpool",
-                "LVM-vg-cpool",
-                "LVM-vg-cow",
-                "LVM-vg-wcache",
-                "LVM-vg-vdo",
-                "LVM-vg-rimage_0",
-            )
-        ):
-            self.write(f"sys/class/block/dm-{idx}/dm/uuid", uuid + "\n")
+        self.write("sys/class/block/dm-0/dm/uuid", "mpath-36001405test\n")
         facts = self.facts()
         for name in ("USB4", "MMC_SDHCI_PCI", "MMC_BLOCK", "SND_HDA_INTEL", "FIREWIRE_OHCI"):
             self.assertIn(("symbol", name), facts)
@@ -442,15 +430,37 @@ class HardwareTests(unittest.TestCase):
             "BT_HCIBTUSB",
             "CHR_DEV_ST",
             "DM_MULTIPATH",
-            "DM_INTEGRITY",
-            "DM_THIN_PROVISIONING",
-            "DM_CACHE",
-            "DM_SNAPSHOT",
-            "DM_WRITECACHE",
-            "DM_VDO",
-            "DM_RAID",
         ):
             self.assertIn(("modsymbol", name), facts)
+
+    def test_device_mapper_targets_come_from_the_tool_that_made_them(self):
+        # The names and uuids that LVM and cryptsetup give: -real alone marks a snapshot origin, a cache origin
+        # and, in newer LVM, a RAID image.
+        for uuid, name, target in (
+            ("LVM-id", "vg-root", None),
+            ("LVM-id", "vg-cow", None),
+            ("LVM-id-real", "vg-root-real", None),
+            ("LVM-id-cow", "vg-snap-cow", "DM_SNAPSHOT"),
+            ("LVM-id-real", "vg-root_corig", "DM_CACHE"),
+            ("LVM-id-real", "vg-root_wcorig", "DM_WRITECACHE"),
+            ("LVM-id", "vg-root_rimage_0", "DM_RAID"),
+            ("LVM-id-real", "vg-root_rmeta_1", "DM_RAID"),
+            ("LVM-id", "vg-root_rimage_0_imeta", "DM_INTEGRITY"),
+            ("LVM-id", "vg-root_mimage_0", "DM_MIRROR"),
+            ("LVM-id-tdata", "vg-pool_tdata", "DM_THIN_PROVISIONING"),
+            ("LVM-id-vdata", "vg-vpool0_vdata", "DM_VDO"),
+            ("CRYPT-LUKS2-id-home", "home", "DM_CRYPT"),
+            ("CRYPT-PLAIN-swap", "swap", "DM_CRYPT"),
+            ("CRYPT-VERITY-id-usr", "usr", "DM_VERITY"),
+            ("CRYPT-INTEGRITY-id-data", "data", "DM_INTEGRITY"),
+            ("CRYPT-SUBDEV-id-home_dif", "home_dif", "DM_INTEGRITY"),
+            ("CRYPT-SUBDEV-id-volume_1", "volume_1", "DM_CRYPT"),
+        ):
+            with self.subTest(uuid=uuid, name=name):
+                self.write("sys/class/block/dm-0/dm/uuid", uuid + "\n")
+                self.write("sys/class/block/dm-0/dm/name", name + "\n")
+                found = {symbol for _, symbol in self.facts() if symbol.startswith("DM_")}
+                self.assertEqual(found, {target} - {None})
 
     def test_hwmon_i2c_mdio_pcie_services_and_core_drivers(self):
         self.write("proc/sys/kernel/osrelease", "test-kernel\n")
@@ -468,6 +478,9 @@ class HardwareTests(unittest.TestCase):
                 f"sys/bus/pci_express/devices/0000:00:01.0:pcie00{idx}/driver", f"/sys/bus/pci_express/drivers/{drv}"
             )
         self.link("sys/bus/platform/devices/alarmtimer.0.auto/driver", "/sys/bus/platform/drivers/alarmtimer")
+        # The second address of a DDR4 SPD, which ee1004 reserves with the dummy driver of the I2C core.
+        self.write("sys/bus/i2c/devices/0-0036/name", "dummy\n")
+        self.link("sys/bus/i2c/devices/0-0036/driver", "/sys/bus/i2c/drivers/dummy")
         self.link("sys/bus/faux/devices/microcode/driver", "/sys/bus/faux/drivers/faux_driver")
         facts = self.facts()
         for fact in (
@@ -485,7 +498,7 @@ class HardwareTests(unittest.TestCase):
             ("symbol", "HOTPLUG_PCI_PCIE"),
         ):
             self.assertIn(fact, facts)
-        for skipped in ("alarmtimer", "faux_driver", "pcie_pme", "pcie_bwctrl"):
+        for skipped in ("alarmtimer", "dummy", "faux_driver", "pcie_pme", "pcie_bwctrl"):
             self.assertNotIn(("module", skipped), facts)
             self.assertNotIn(("builtin", skipped), facts)
         self.assertNotIn(("notice", "unresolved-alias"), facts)

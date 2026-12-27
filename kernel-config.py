@@ -47,6 +47,8 @@ ROOT_LAYER_KCONFIG = {
     "md": ("BLK_DEV_MD",),
     "lvm": ("BLK_DEV_DM",),
     "crypt": ("BLK_DEV_DM", "DM_CRYPT"),
+    "verity": ("BLK_DEV_DM", "DM_VERITY"),
+    "integrity": ("BLK_DEV_DM", "DM_INTEGRITY"),
     "dm": ("BLK_DEV_DM",),
 }
 RAID_LEVEL_KCONFIG = {
@@ -63,6 +65,11 @@ MAX_LAYER_DEPTH = 8
 
 def dm_layer(uuid):
     """Key of ROOT_LAYER_KCONFIG for a dm/uuid: its prefix names the tool that made the target."""
+    if uuid.startswith("CRYPT-VERITY-"):
+        return "verity"
+    # An authenticated LUKS2 volume lies on an integrity device of its own, NAME_dif.
+    if uuid.startswith("CRYPT-INTEGRITY-") or (uuid.startswith("CRYPT-SUBDEV-") and uuid.endswith("_dif")):
+        return "integrity"
     return "lvm" if uuid.startswith("LVM-") else "crypt" if uuid.startswith("CRYPT-") else "dm"
 
 
@@ -826,7 +833,7 @@ class Inspector:
         # false turns that off; a root mounted from /dev/mdN is not covered (above).
         dm_root = (
             bool(layers)
-            and layers[0]["type"] in ("lvm", "crypt", "dm")
+            and layers[0]["type"] != "md"
             and all(settings.get(key, True) is not False for key in ("hostonly", "autodetect_dm"))
         )
         for layer in layers:
@@ -1140,8 +1147,9 @@ PCIE_SERVICE_DRIVERS = {
     "pcie_bwctrl": ("PCIEPORTBUS",),
 }
 
-# Always-built framework drivers with no standalone module Kconfig option.
-CORE_BUILTIN_DRIVERS = frozenset({"alarmtimer", "faux_driver"})
+# Always-built framework drivers with no standalone module Kconfig option. "dummy" is the one of the I2C core, which
+# reserves the extra addresses of a chip; the module of that name is a network driver.
+CORE_BUILTIN_DRIVERS = frozenset({"alarmtimer", "dummy", "faux_driver"})
 
 # Structural ACPI firmware containers/resources that never bind a standalone driver.
 STRUCTURAL_ACPI_IDS = frozenset(
@@ -1223,14 +1231,16 @@ SECONDARY_FS_KCONFIG = {
     "smb3": (("NETWORK_FILESYSTEMS",), ("CIFS",)),
     "ceph": (("NETWORK_FILESYSTEMS",), ("CEPH_FS",)),
 }
-# LVM appends the role of an internal volume to its dm/uuid.
-LVM_SUFFIX_KCONFIG = (
-    ("tpool|tdata|tmeta", "DM_THIN_PROVISIONING", "thin"),
-    ("cpool|cdata|cmeta", "DM_CACHE", "cache"),
-    ("cow|real", "DM_SNAPSHOT", "snapshot"),
-    ("wcache|wcorig", "DM_WRITECACHE", "writecache"),
-    ("vdo|vpool|vdata", "DM_VDO", "VDO"),
-    (r"(?:rimage|rmeta)_\d+", "DM_RAID", "RAID"),
+# How the dm/name of an internal LVM volume ends; LVM reserves these parts. The dm/uuid does not tell them apart: it ends
+# in -real for the origin of a cache or a snapshot and for an image of a RAID volume.
+LVM_ROLE_KCONFIG = (
+    (r"_(?:tdata|tmeta)", "DM_THIN_PROVISIONING", "thin"),
+    (r"_corig", "DM_CACHE", "cache"),
+    (r"_wcorig", "DM_WRITECACHE", "writecache"),
+    (r"_vdata", "DM_VDO", "VDO"),
+    (r"_(?:rimage|rmeta)_\d+", "DM_RAID", "RAID"),
+    (r"_(?:iorig|imeta)", "DM_INTEGRITY", "integrity"),
+    (r"_(?:mimage_\d+|mlog)", "DM_MIRROR", "mirror"),
 )
 BOOT_MOUNTPOINTS = frozenset({"/", "/boot", "/efi", "/boot/efi"})
 
@@ -2361,13 +2371,14 @@ def discover(host, kernel_srcdir):
                 symbols(("MD", *ROOT_LAYER_KCONFIG[dm_layer(uuid)]), path)
                 if uuid.startswith("mpath-"):
                     modsymbols(("DM_MULTIPATH",), f"{path} dm/uuid=mpath")
-                elif uuid.startswith("INTEGRITY-"):
-                    modsymbols(("DM_INTEGRITY",), f"{path} dm/uuid=INTEGRITY")
                 elif uuid.startswith("LVM-"):
-                    for suffix, sym, label in LVM_SUFFIX_KCONFIG:
-                        if re.search(rf"-(?:{suffix})$", uuid):
-                            modsymbols((sym,), f"{path} dm/uuid=LVM {label}")
-                            break
+                    # A volume can be called "cow", so only the uuid identifies a snapshot.
+                    if uuid.endswith("-cow"):
+                        modsymbols(("DM_SNAPSHOT",), f"{path} dm/uuid=LVM snapshot")
+                    name = host.read(path + "/dm/name")
+                    for role, sym, label in LVM_ROLE_KCONFIG:
+                        if re.search(rf"{role}$", name):
+                            modsymbols((sym,), f"{path} dm/name={name} (LVM {label})")
         if "hwmon" in subsystems:
             hwmon_name = host.read(path + "/name")
             if hwmon_name == "drivetemp":
@@ -4851,7 +4862,7 @@ class KernelConfig:
             hypervisor and "microsoft corporation" in dmi[0] and "virtual machine" in dmi[1]
         ):
             return "hyperv"
-        if "vmware" in text or any(v == "15ad" for _, v, _, _ in self.pci):
+        if "vmware" in text:
             return "vmware"
         if (
             "virtualbox" in text
@@ -4864,6 +4875,9 @@ class KernelConfig:
             hypervisor and (virtio or re.search("qemu|kvm|bochs|seabios|ovirt|rhev|openstack|proxmox", text))
         ):
             return "qemu"
+        # VMware can show the DMI strings of its host. VirtualBox and QEMU emulate its devices, so they are ruled out first.
+        if any(v == "15ad" for _, v, _, _ in self.pci):
+            return "vmware"
         if (
             hypervisor
             or virtio

@@ -4746,6 +4746,21 @@ config HID_LED
         self.assert_success(self.run_script("--strict", "--host-type=auto", env=env))
         self.assert_symbol("VBOXGUEST", "y")
         self.assert_symbol("KVM_GUEST", "n")
+        # VirtualBox gives Linux guests the VMware graphics adapter, and QEMU emulates it too.
+        vmware_svga = [("0000:00:02.0", "0x15ad", "0x0405", "0x030000")]
+        for vendor, guest, other in (("innotek GmbH", "VBOXGUEST", "KVM_GUEST"), ("QEMU", "KVM_GUEST", "VBOXGUEST")):
+            with self.subTest(vendor=vendor):
+                shutil.rmtree(self.root / "host")
+                self.set_baseline_symbols(
+                    HYPERVISOR_GUEST="n", VMWARE_VMCI="n", VMXNET3="n", **{guest: "n", other: "y"}
+                )
+                env = self.make_host_root(
+                    cpuinfo="processor : 0\nflags : hypervisor\n", sys_vendor=vendor, pci=vmware_svga
+                )
+                self.assert_success(self.run_script("--strict", "--host-type=auto", env=env))
+                self.assert_symbol(guest, "y")
+                for sym in (other, "VMWARE_VMCI", "VMXNET3"):
+                    self.assert_symbol(sym, "n")
         for setup in ("empty", "xen"):
             with self.subTest(setup=setup):
                 shutil.rmtree(self.root / "host")

@@ -5,6 +5,7 @@ import contextlib
 import gzip
 import io
 import lzma
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -40,6 +41,12 @@ def zstd_raw(payload):
 
 MD_UUID_SYSFS = "c3f2a1b0-1234-5678-9abc-def012345678"  # %pU form printed by md/uuid
 MD_UUID_MDADM = "c3f2a1b0:12345678:9abcdef0:12345678"  # same bytes as mdadm.conf writes them
+DM_UUID_PREFIXES = {
+    "lvm": "LVM-",
+    "crypt": "CRYPT-LUKS2-",
+    "verity": "CRYPT-VERITY-",
+    "integrity": "CRYPT-INTEGRITY-",
+}
 
 
 class InspectorCase(unittest.TestCase):
@@ -97,7 +104,7 @@ GKICM_LZ4_CMD="lz4 -l -9"
         """Write mountinfo and the sysfs tree for a root device.
 
         ``layers`` is top-down; each is ``(name, kind, attrs)`` with kind in
-        md/lvm/crypt/disk/part. ``part`` entries become the usual sysfs
+        md/lvm/crypt/verity/integrity/disk/part. ``part`` entries become the usual sysfs
         symlink into their parent's device directory (``attrs["parent"]``).
         """
         self.write("proc/self/mountinfo", f"26 2 9:127 / / rw,noatime shared:1 - ext4 {source} rw\n")
@@ -116,9 +123,8 @@ GKICM_LZ4_CMD="lz4 -l -9"
                 self.write(f"sys/class/block/{name}/md/level", attrs.get("level", "raid5") + "\n")
                 self.write(f"sys/class/block/{name}/md/metadata_version", attrs.get("metadata", "0.90") + "\n")
                 self.write(f"sys/class/block/{name}/md/uuid", attrs.get("uuid", MD_UUID_SYSFS) + "\n")
-            elif kind in ("lvm", "crypt"):
-                prefix = "LVM-" if kind == "lvm" else "CRYPT-LUKS2-"
-                self.write(f"sys/class/block/{name}/dm/uuid", prefix + "0123456789abcdef\n")
+            elif kind in DM_UUID_PREFIXES:
+                self.write(f"sys/class/block/{name}/dm/uuid", DM_UUID_PREFIXES[kind] + "0123456789abcdef\n")
                 self.write(f"sys/class/block/{name}/dm/name", attrs["name"] + "\n")
             if previous is not None:
                 (previous / "slaves" / name).mkdir(parents=True)
@@ -513,6 +519,19 @@ class RootCoverageTests(InspectorCase):
             [i["message"] for i in result["issues"]],
             ["CONFIG_DM_CRYPT must be y or m for the root device (/dev/mapper/vg-root cryptroot)"],
         )
+
+    def test_verity_and_integrity_layers_need_their_own_target(self):
+        for source, kind, target in (("usr", "verity", "DM_VERITY"), ("root_dif", "integrity", "DM_INTEGRITY")):
+            with self.subTest(kind=kind):
+                shutil.rmtree(self.root / "sys", ignore_errors=True)
+                self.fake_root_device(f"/dev/mapper/{source}", [("dm-0", kind, {"name": source}), ("sda", "disk", {})])
+                evidence = self.ugrd()
+                # cryptsetup makes them, but neither is an encrypted volume that ugrd has to open.
+                self.assertEqual(self.evaluate(evidence, BLK_DEV_DM="y", **{target: "m"})["issues"], [])
+                self.assertEqual(
+                    [i["message"] for i in self.evaluate(evidence, BLK_DEV_DM="y", DM_CRYPT="y")["issues"]],
+                    [f"CONFIG_{target} must be y or m for the root device (/dev/mapper/{source} {source})"],
+                )
 
     def test_lvm_on_md_root_is_autodetected(self):
         layers = [
