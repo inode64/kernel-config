@@ -3241,7 +3241,7 @@ complete -o default -F _kernel_config kernel-config.py"""
 
 
 def bash_completion():
-    values = CHOICES | dict.fromkeys(SUPPORT_ALIASES, "none auto on off")
+    values = CHOICES | dict.fromkeys(SUPPORT_ALIASES, " ".join(get_args(NoneAutoOnOff)))
     values |= {"NR_CPUS": "none auto", "APPLICATIONS": " ".join(APPLICATIONS)}
     listed = "\n".join(
         f'        [--{name.lower().replace("_", "-")}]="{accepted}"' for name, accepted in values.items()
@@ -4061,6 +4061,10 @@ class KernelConfig:
     def request(self, sym, value="y"):
         self.set_value(sym, value, explicit=True)
 
+    def refused(self, sym):
+        """Whether the user turns it off with --disable-symbols."""
+        return self.overrides.get(sym) == "n"
+
     def require(self, names):
         missing = [s for s in names.split() if s not in self.defined]
         self.issues.extend(f"CONFIG_{s} is not defined in this kernel tree" for s in missing)
@@ -4092,7 +4096,7 @@ class KernelConfig:
         if (
             selected not in self.defined
             or selected in self.protected
-            or self.overrides.get(selected) == "n"
+            or self.refused(selected)
             or self.protected_choice(selected)
         ):
             return False
@@ -4142,10 +4146,9 @@ class KernelConfig:
             self.forget("RCU_NOCB_CPU")
 
     def scheduler(self, profile):
-        disabled = {sym for sym, value in self.overrides.items() if value == "n"}
         full = (
             profile == "realtime"
-            and "NO_HZ_FULL" not in disabled
+            and not self.refused("NO_HZ_FULL")
             and all(
                 self.enabled(s)
                 for s in (
@@ -4165,7 +4168,7 @@ class KernelConfig:
                 ("PREEMPT_VOLUNTARY", "voluntary"),
                 ("PREEMPT", "full"),
             ):
-                if sym not in disabled and self.available(sym):
+                if not self.refused(sym) and self.available(sym):
                     model = mode
                     break
             self.disable("PREEMPT_DYNAMIC")
@@ -4173,7 +4176,7 @@ class KernelConfig:
             if (
                 profile == "realtime"
                 and "PREEMPT_RT" in self.defined
-                and "PREEMPT_RT" not in disabled
+                and not self.refused("PREEMPT_RT")
                 and self.enabled("EXPERT")
                 and self.enabled("ARCH_SUPPORTS_RT")
                 and not self.enabled("COMPILE_TEST")
@@ -4596,7 +4599,7 @@ class KernelConfig:
         if (
             (o.PRUNE_COVERAGE or o.PRUNE_OBSERVABILITY or o.PRUNE_DEBUG_TRACE)
             and self.enabled("FTRACE")
-            and self.overrides.get("FTRACE") != "n"
+            and not self.refused("FTRACE")
         ):
             self.select("BRANCH_PROFILE_NONE")
         if o.PRUNE_RUNTIME_VERIFICATION or o.PRUNE_OBSERVABILITY or o.PRUNE_DEBUG_TRACE:
@@ -4615,7 +4618,7 @@ class KernelConfig:
             self.select("RANDSTRUCT_NONE")
 
     def prefer(self, sym):
-        if self.overrides.get(sym) != "n" and self.available(sym):
+        if not self.refused(sym) and self.available(sym):
             self.enable(sym)
 
     def x2apic(self):
@@ -4635,7 +4638,7 @@ class KernelConfig:
             self.choice("UNWINDER_ORC")
         if self.available("CRC_OPTIMIZATIONS"):
             self.enable("CRC_OPTIMIZATIONS")
-        if self.overrides.get("RAID6_PQ") != "n":
+        if not self.refused("RAID6_PQ"):
             self.prefer("RAID6_PQ_BENCHMARK")
         slower = self.others("CRC32_SLICEBY8")
         if (
@@ -4644,13 +4647,13 @@ class KernelConfig:
             and any(self.enabled(s) for s in slower)
         ):
             self.select("CRC32_SLICEBY8")
-        if self.overrides.get("BPF_JIT") != "n":
+        if not self.refused("BPF_JIT"):
             self.prefer("BPF_JIT")
             self.prefer("BPF_JIT_ALWAYS_ON")
         if "NET" not in self.defined or self.enabled("NET"):
             for sym in ("PCPU_DEV_REFCNT", "BQL", "RPS"):
                 self.prefer(sym)
-            if self.overrides.get("RPS") != "n":
+            if not self.refused("RPS"):
                 self.prefer("RFS_ACCEL")
 
     def timer(self, hz, profile):
@@ -4690,7 +4693,7 @@ class KernelConfig:
         # With both built in the kernel picks menu (rating 20) over TEO (rating 19).
         if (
             self.enabled("CPU_IDLE_GOV_TEO")
-            and self.overrides.get("CPU_IDLE_GOV_TEO") != "n"
+            and not self.refused("CPU_IDLE_GOV_TEO")
             and self.overrides.get("CPU_IDLE_GOV_MENU") != "y"
         ):
             self.disable("CPU_IDLE_GOV_MENU")
@@ -5742,12 +5745,11 @@ class KernelConfig:
         if o.NATIVE_CPU in ("on", "auto"):
             self.acceleration()
         if o.OPTIMIZATION_PROFILE == "server" and self.enabled("MEMORY_FAILURE"):
-            if self.enabled("ACPI_APEI") and self.overrides.get("ACPI_APEI_MEMORY_FAILURE") != "n":
-                self.enable("ACPI_APEI_MEMORY_FAILURE")
+            self.prefer("ACPI_APEI_MEMORY_FAILURE")
             if self.enabled("X86_MCE") and "RAS_CEC" in self.defined:
                 if not self.enabled("DEBUG_FS"):
                     print("    RAS_CEC needs DEBUG_FS")
-                elif "n" not in (self.overrides.get("RAS"), self.overrides.get("RAS_CEC")):
+                elif not (self.refused("RAS") or self.refused("RAS_CEC")):
                     # drivers/ras/Kconfig defines it inside "if RAS".
                     self.enable("RAS RAS_CEC")
         if o.PLATFORM_DRIVERS == "auto" and self.ecc == "off":
@@ -5823,23 +5825,13 @@ class KernelConfig:
                 self.prefer("X86_INTEL_MEMORY_PROTECTION_KEYS")
             if self.has_flag("user_shstk"):
                 self.prefer("X86_USER_SHADOW_STACK")
-        if (
-            self.has_flag("mce")
-            and self.has_flag("mca")
-            and self.overrides.get("X86_MCE") != "n"
-            and self.available("X86_MCE")
-        ):
+        if self.has_flag("mce") and self.has_flag("mca") and not self.refused("X86_MCE") and self.available("X86_MCE"):
             self.enable("X86_MCE")
             if self.vendor in ("intel", "amd"):
                 self.prefer("X86_MCE_" + self.vendor.upper())
 
         def active(parent, sym, driver, description):
-            if (
-                not sym
-                or self.overrides.get(parent) == "n"
-                or self.overrides.get(sym) == "n"
-                or not self.available(parent)
-            ):
+            if not sym or self.refused(parent) or self.refused(sym) or not self.available(parent):
                 return
             self.parents(parent)
             if (parent != "CPU_FREQ" or self.enabled(parent)) and self.available(sym):
@@ -5882,7 +5874,7 @@ class KernelConfig:
             if flag == "aes" and "CRYPTO_LIB_AES_XTS" in self.defined:
                 print("    (bulk AES acceleration is provided by libaes in this kernel)")
                 continue
-            if sym in self.protected or self.overrides.get(sym) == "n" or sym not in self.defined:
+            if sym in self.protected or self.refused(sym) or sym not in self.defined:
                 continue
             if (
                 self.enabled("KMSAN")
@@ -5897,7 +5889,7 @@ class KernelConfig:
                 print(f"    ({sym} skipped: CPU flag {flag} is not confirmed on every visible CPU)")
         if (
             "X86_POSTED_MSI" in self.defined
-            and self.overrides.get("X86_POSTED_MSI") != "n"
+            and not self.refused("X86_POSTED_MSI")
             and "X86_POSTED_MSI" not in self.protected
         ):
             reason = self.posted_msi_blocker()
