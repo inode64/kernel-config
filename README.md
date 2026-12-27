@@ -258,6 +258,7 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
     Memory: zswap on with the `zstd` default compressor (falls back to `lz4`), `ZSWAP_SHRINKER_DEFAULT_ON`, `PERSISTENT_HUGE_ZERO_FOLIO`, and `RSEQ_SLICE_EXTENSION` when present.
     CPU time accounting switches to `TICK_CPU_ACCOUNTING` unless the selected tick mode uses `NO_HZ_FULL`.
     It makes `mq-deadline`, `kyber`, BBR (`TCP_CONG_BBR`), `NET_SCH_FQ` and `NET_SCH_FQ_CODEL` available without changing the `DEFAULT_*` choices; symbols already built as modules stay `=m`. When the baseline had `TCP_CONG_ADVANCED` off, it also turns off BIC, Westwood+ and H-TCP, which Kconfig would otherwise add as modules by default.
+    It enables pressure stall information (`PSI`), `CPU_FREQ_STAT` and `IRQ_TIME_ACCOUNTING`, unless `--prune-observability` or `--prune-debug-trace` is given.
     It enables compressed firmware loading (`FW_LOADER_COMPRESS` with XZ and ZSTD) when the kernel has a firmware loader: `linux-firmware` built with `compress-zstd` or `compress-xz` installs `.zst`/`.xz` files, and without the decoders a driver such as `ice` cannot load them (the E810 then runs in safe mode). `--firmware-compression=off` overrides it.
     It keeps soft-lockup and hung-task detection (`SOFTLOCKUP_DETECTOR`, `DETECT_HUNG_TASK` with its blocker dump), the main evidence of a storage, NFS or Ceph hang, even after `--prune-debug-trace`. Kconfig gates them behind `DEBUG_KERNEL`; when the profile turns that on it keeps off what `DEBUG_KERNEL` would add by default (`DEBUG_MISC`, `X86_DEBUG_FPU`, `RCU_TRACE`) and keeps `DEBUG_INFO_NONE`, while a baseline that already had `DEBUG_KERNEL` keeps its own choices. The hard-lockup detector, which takes a PMU counter per CPU, is left alone.
     It disables `NO_PAGE_MAPCOUNT`, still marked EXPERIMENTAL in 7.2, and `RT_GROUP_SCHED` (default `n`): with it, `SCHED_FIFO`/`SCHED_RR` tasks outside the root cgroup fail until each group is given an RT budget, which breaks systemd services and containers that request real-time priority. A host that budgets RT time per cgroup (`docker run --cpu-rt-runtime`) passes `--enable-symbols=RT_GROUP_SCHED`.
@@ -270,7 +271,7 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
     Prioritizes interactivity:
     full preemption when supported, `PREEMPT_DYNAMIC` when supported, `NO_HZ_IDLE`, `SCHED_AUTOGROUP`, and a high timer rate preference (`HZ_1000`, then `HZ_300`, `HZ_250`, `HZ_100`).
     For THP defaults, it selects `TRANSPARENT_HUGEPAGE_MADVISE` and `TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE` when available.
-    It also enables `SCHED_CACHE` and Multi-Gen LRU when supported.
+    It also enables `SCHED_CACHE` and Multi-Gen LRU when supported, and `PSI` as `server` does.
     It enables `UCLAMP_TASK_GROUP` when the CPU controller and per-task uclamp
     are available, exposing `cpu.uclamp.min`/`cpu.uclamp.max` for cgroup performance
     hints. This also applies to explicit `--uclamp=on` with existing CPU cgroups.
@@ -626,7 +627,7 @@ All controls in this table default to `keep`: they add no request of their own, 
 | `--thp-shmem` | `keep`, `never`, `always`, `within_size`, `advise` | Selects the default huge page policy of the internal shmem mount (memfd, System V and shared anonymous memory; `TRANSPARENT_HUGEPAGE_SHMEM_HUGE_*`, Linux 6.19+) and enables transparent huge pages when they are off. It is independent of `--thp`, which governs anonymous memory, and does not change tmpfs mounts. |
 | `--lru-gen` | `keep`, `on`, `off` | Controls multigenerational LRU support and its default activation. |
 | `--zswap` | `keep`, `on`, `off` | `on` requests swap support, zswap, and default activation; `off` removes zswap support. |
-| `--zswap-compressor` | `keep`, `lzo`, `lz4`, `lz4hc`, `zstd`, `deflate`, `842` | Enables zswap support and selects its default compressor, overriding the optimization preset. |
+| `--zswap-compressor` | `keep`, `lzo`, `lz4`, `lz4hc`, `zstd`, `deflate`, `842` | Enables zswap support and selects its default compressor, overriding the optimization preset. Activation at boot stays as it is without `--zswap=on`. |
 | `--zram` | `keep`, `off`, `module`, `builtin` | Controls zram support and whether it is built into the kernel or a module. |
 | `--zram-compressor` | `keep`, `lzo-rle`, `lzo`, `lz4`, `lz4hc`, `zstd`, `deflate`, `842` | Enables the corresponding backend and selects the default compressor. Retains other backends. |
 | `--numa-balancing` | `keep`, `on`, `off` | `on` requests NUMA, page migration, automatic balancing support, and default activation. |
@@ -1419,8 +1420,9 @@ extraction. These are reference snapshots, not buildable kernel source trees.
 
 Existing destination folders or links cause an error before downloading any
 archives; they are never replaced. Downloads and extraction use temporary storage
-that is cleaned up on failure. A completed snapshot remains available if a later
-download fails. Generated `linux-*` folders are already ignored by Git.
+that is cleaned up on failure: an archive that is incomplete or does not match its
+own checksum is reported and never published. A completed snapshot remains available
+if a later download fails. Generated `linux-*` folders are already ignored by Git.
 
 ## Tests
 
@@ -1433,7 +1435,7 @@ make tools   # optional: installs the pinned tools in .venv ahead of time; the o
 make check   # the static checks, then the regression suite
 ```
 
-`make check-static` runs only the static checks: the layout of the Python files (`ruff format`), `ruff check`, `mypy`, `actionlint`, `yamllint` and `rumdl` for Markdown. `make fmt` rewrites the Python files in that layout. Each setting is one field of `Options` in `kernel-config.py`, whose type lists the values it accepts: `mypy` rejects a misspelt option or a comparison with a value the option cannot hold, and `tests/test_definitions.py` checks that `--help` and this README name every setting and every accepted value. `make test` runs only the regression suite, with `pytest` and one worker per CPU. The tests are plain `unittest` cases, so they also run without installing anything, one at a time:
+`make check-static` runs only the static checks: the layout of the Python files (`ruff format`), `ruff check`, `mypy`, `actionlint`, `yamllint` and `rumdl` for Markdown, and a search for the maintainer's host names, which is skipped where their list is not installed. `make fmt` rewrites the Python files in that layout. Each setting is one field of `Options` in `kernel-config.py`, whose type lists the values it accepts: `mypy` rejects a misspelt option or a comparison with a value the option cannot hold, and `tests/test_definitions.py` checks that `--help` and this README name every setting and every accepted value. `make test` runs only the regression suite, with `pytest` and one worker per CPU. The tests are plain `unittest` cases, so they also run without installing anything, one at a time:
 
 ```bash
 python3 -m unittest discover -s tests -v
