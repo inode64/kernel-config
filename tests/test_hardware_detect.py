@@ -289,6 +289,12 @@ class HardwareTests(unittest.TestCase):
             self.assertIn(fact, facts)
         self.assertNotIn(("module", "first"), facts)
         self.assertNotIn(("module", "second"), facts)
+        # A built-in driver has no module link when the module has no parameters, but its name settles the alias.
+        self.link("sys/bus/pci/devices/one/driver", "/sys/bus/pci/drivers/second")
+        facts = self.facts()
+        self.assertIn(("module", "second"), facts)
+        self.assertNotIn(("module", "first"), facts)
+        self.assertNotIn(("notice", "ambiguous-alias"), facts)
 
     def test_captured_absolute_links_deduplicate_devices_and_never_escape(self):
         self.link("sys/bus/pci/devices/nic", "/sys/devices/nic")
@@ -549,12 +555,14 @@ class HardwareTests(unittest.TestCase):
         self.assertIn("kvm_amd rapl", ambiguous[0])
 
     def test_mounts_served_by_a_driver_of_another_name(self):
-        # ext4 also registers ext3, and FUSE mounts of a block device are fuseblk.
+        # ext4 also registers ext3, and ext2 with an option; FUSE mounts of a block device are fuseblk.
         self.write(
             "proc/self/mountinfo",
             "26 2 8:1 / / rw - ext3 /dev/sda1 rw\n27 26 8:17 / /mnt rw - fuseblk /dev/sdb1 rw\n",
         )
         self.assertEqual(self.facts(), {("symbol", "EXT4_FS"), ("modsymbol", "FUSE_FS")})
+        self.write("proc/self/mountinfo", "26 2 8:1 / /boot rw - ext2 /dev/sda1 rw\n")
+        self.assertEqual(self.facts(), {("symbol", "EXT4_FS"), ("symbol", "EXT4_USE_FOR_EXT2")})
 
     def test_mounted_filesystems_and_vfat_nls_from_mountinfo(self):
         self.write(

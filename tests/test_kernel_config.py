@@ -1272,6 +1272,39 @@ class ScriptTests(unittest.TestCase):
         self.assert_symbol("TRANSPARENT_HUGEPAGE_ALWAYS", "y")
         self.assert_symbol("TRANSPARENT_HUGEPAGE_MADVISE", "n")
 
+    def test_profile_leaves_alone_the_model_and_the_tick_disabled_explicitly(self):
+        models = ("PREEMPT_NONE", "PREEMPT_VOLUNTARY", "PREEMPT", "PREEMPT_LAZY")
+        ticks = ("HZ_PERIODIC", "NO_HZ_IDLE", "NO_HZ_FULL")
+        self.add_choice(*models)
+        self.add_choice(*ticks)
+        self.add_symbols("PREEMPT_RT")
+        capable = dict(
+            EXPERT="y", ARCH_SUPPORTS_RT="y", HAVE_CONTEXT_TRACKING_USER="y", HAVE_VIRT_CPU_ACCOUNTING_GEN="y"
+        )
+        # The current members are not the ones that the profile would select either.
+        self.set_baseline_symbols(
+            **capable,
+            PREEMPT_RT="n",
+            **dict.fromkeys(models + ticks, "n") | dict(PREEMPT_VOLUNTARY="y", HZ_PERIODIC="y"),
+        )
+        for profile, disabled, expected in (
+            ("server", "NO_HZ_IDLE", dict(PREEMPT_NONE="y", PREEMPT_VOLUNTARY="n", HZ_PERIODIC="y")),
+            # The server profile goes on to its next model.
+            ("server", "PREEMPT_NONE", dict(PREEMPT_LAZY="y", PREEMPT_VOLUNTARY="n", NO_HZ_IDLE="y")),
+            ("desktop", "PREEMPT", dict(PREEMPT_VOLUNTARY="y", PREEMPT_NONE="n", NO_HZ_IDLE="y")),
+            ("realtime", "PREEMPT", dict(PREEMPT_RT="y", PREEMPT_VOLUNTARY="y", NO_HZ_FULL="y")),
+            ("realtime", "PREEMPT_RT", dict(PREEMPT="y", PREEMPT_VOLUNTARY="n", NO_HZ_FULL="y")),
+            # Without full dynticks the realtime profile uses the idle ones, as on a kernel that lacks them.
+            ("realtime", "NO_HZ_FULL", dict(PREEMPT_RT="y", NO_HZ_IDLE="y", HZ_PERIODIC="n")),
+        ):
+            with self.subTest(profile=profile, disabled=disabled):
+                self.config.write_text(self.baseline)
+                self.assert_success(
+                    self.run_script("--strict", f"--optimization-profile={profile}", f"--disable-symbols={disabled}")
+                )
+                for sym, value in (expected | {disabled: "n"}).items():
+                    self.assert_symbol(sym, value)
+
     def test_pruning_skips_hidden_capabilities_integers_and_guarded_prompts(self):
         with (self.tree / "Kconfig").open("a") as stream:
             stream.write("""
@@ -3139,7 +3172,7 @@ config HID_LED
         self.set_baseline_symbols(**base)
         self.assert_success(self.run_script("--strict", "--prune-legacy"))
         self.assert_symbol("SYSFB_SIMPLEFB", "y")
-        self.write_tree_version(7, 4)
+        self.write_tree_version(7, 3)
         for simpledrm in ("y", "m"):
             with self.subTest(simpledrm=simpledrm):
                 self.set_baseline_symbols(**base | {"DRM_SIMPLEDRM": simpledrm})
@@ -4297,6 +4330,16 @@ config HID_LED
         self.set_baseline_symbols(IOMMU_SUPPORT="n", INTEL_IOMMU="n")
         env = self.make_host_root(cpuinfo=self.AMD_CPUINFO, iommu=("ivhd0",))
         self.assert_success(self.run_script("--strict", "--iommu-support=auto", env=env))
+        self.assert_symbol("AMD_IOMMU", "y")
+        # Without a known vendor neither driver is the wrong one: the host may be another machine.
+        shutil.rmtree(self.root / "host")
+        self.set_baseline_symbols(INTEL_IOMMU="y", AMD_IOMMU="y")
+        env = self.make_host_root()
+        self.assert_success(self.run_script("--strict", "--iommu-support=on", env=env))
+        self.assert_symbol("INTEL_IOMMU", "y")
+        self.assert_symbol("AMD_IOMMU", "y")
+        self.assert_success(self.run_script("--strict", "--iommu-support=on", "--cpu-vendor-filter=amd", env=env))
+        self.assert_symbol("INTEL_IOMMU", "n")
         self.assert_symbol("AMD_IOMMU", "y")
         self.assert_symbol("INTEL_IOMMU", "n")
         # Explicit on still wins without any evidence.

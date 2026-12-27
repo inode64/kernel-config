@@ -1198,6 +1198,7 @@ FIRMWARE_DATA_WMI_GUIDS = frozenset({"05901221-D566-11D1-B2F0-00A0C9062910"})
 
 # Local and network filesystems detected from /proc/self/mountinfo.
 LOCAL_FS_KCONFIG = {
+    "ext2": ("EXT4_FS", "EXT4_USE_FOR_EXT2"),
     "ext3": ("EXT4_FS",),
     "ext4": ("EXT4_FS",),
     "xfs": ("XFS_FS",),
@@ -2454,6 +2455,10 @@ def discover(host, kernel_srcdir):
                         module = specific.pop()
                     else:
                         candidates = specific
+                bound = driver.replace("-", "_")
+                if not module and bound in candidates:
+                    # A built-in driver without parameters has no module link, but its name settles the alias.
+                    module = bound
                 if not module:
                     key = (
                         "cpu" if modalias.startswith("cpu:") else modalias,
@@ -4065,7 +4070,8 @@ class KernelConfig:
         if mode in ("on", "off"):
             self.request(sym, "y" if mode == "on" else "n")
 
-    def preemption(self, mode):
+    def preemption(self, mode, choose=None):
+        """``choose`` is choice(), for an option of the user, unless a profile passes select()."""
         if mode == "keep":
             return
         selected = "PREEMPT" if mode in ("full", "rt") else "PREEMPT_" + mode.upper()
@@ -4080,28 +4086,33 @@ class KernelConfig:
                 selected = "PREEMPT_RT"
         elif "PREEMPT_RT" in self.defined:
             self.request("PREEMPT_RT", "y" if rt else "n")
-        self.choice(selected)
+        (choose or self.choice)(selected)
 
-    def tick(self, mode):
+    def tick(self, mode, choose=None):
         if mode == "keep":
             return
         if mode == "full":
             self.forget("TICK_CPU_ACCOUNTING", "VIRT_CPU_ACCOUNTING")
-        self.choice({"full": "NO_HZ_FULL", "idle": "NO_HZ_IDLE", "periodic": "HZ_PERIODIC"}[mode])
+        (choose or self.choice)({"full": "NO_HZ_FULL", "idle": "NO_HZ_IDLE", "periodic": "HZ_PERIODIC"}[mode])
         if mode != "full" and not self.enabled("RCU_EXPERT"):
             self.forget("RCU_NOCB_CPU")
 
     def scheduler(self, profile):
-        full = profile == "realtime" and all(
-            self.enabled(s)
-            for s in (
-                "SMP",
-                "HAVE_CONTEXT_TRACKING_USER",
-                "HAVE_VIRT_CPU_ACCOUNTING_GEN",
+        disabled = {sym for sym, value in self.overrides.items() if value == "n"}
+        full = (
+            profile == "realtime"
+            and "NO_HZ_FULL" not in disabled
+            and all(
+                self.enabled(s)
+                for s in (
+                    "SMP",
+                    "HAVE_CONTEXT_TRACKING_USER",
+                    "HAVE_VIRT_CPU_ACCOUNTING_GEN",
+                )
             )
         )
         if "NO_HZ_IDLE" in self.defined and not self.protected_choice("NO_HZ_IDLE"):
-            self.tick("full" if full else "idle")
+            self.tick("full" if full else "idle", self.select)
         model = "keep"
         if profile == "server":
             for sym, mode in (
@@ -4110,7 +4121,7 @@ class KernelConfig:
                 ("PREEMPT_VOLUNTARY", "voluntary"),
                 ("PREEMPT", "full"),
             ):
-                if self.available(sym):
+                if sym not in disabled and self.available(sym):
                     model = mode
                     break
             self.disable("PREEMPT_DYNAMIC")
@@ -4118,6 +4129,7 @@ class KernelConfig:
             if (
                 profile == "realtime"
                 and "PREEMPT_RT" in self.defined
+                and "PREEMPT_RT" not in disabled
                 and self.enabled("EXPERT")
                 and self.enabled("ARCH_SUPPORTS_RT")
                 and not self.enabled("COMPILE_TEST")
@@ -4125,7 +4137,7 @@ class KernelConfig:
                 model = "rt"
             elif "PREEMPT" in self.defined and not self.enabled("ARCH_NO_PREEMPT"):
                 if profile == "realtime":
-                    print("    (PREEMPT_RT prerequisites are not enabled; using full preemption)")
+                    print("    (PREEMPT_RT is disabled or lacks its prerequisites; using full preemption)")
                 model = "full"
             elif "PREEMPT_NONE" in self.values:
                 model = "none"
@@ -4138,7 +4150,7 @@ class KernelConfig:
             ):
                 self.enable("PREEMPT_DYNAMIC")
         if not (self.protected_choice("PREEMPT") or self.protected_choice("PREEMPT_RT")):
-            self.preemption(model)
+            self.preemption(model, self.select)
 
     def balancing(self, mode):
         if mode == "keep" or not self.require("NUMA_BALANCING"):
@@ -4430,7 +4442,7 @@ class KernelConfig:
                 self.disable(alias)
         if self.enabled("SGETMASK_SYSCALL") and not self.enabled("EXPERT"):
             print("Retaining CONFIG_SGETMASK_SYSCALL: its prompt requires CONFIG_EXPERT=y; EXPERT was not changed")
-        if self.version < (7, 4) or not self.prunable("SYSFB_SIMPLEFB") or not self.enabled("SYSFB_SIMPLEFB"):
+        if self.version < (7, 3) or not self.prunable("SYSFB_SIMPLEFB") or not self.enabled("SYSFB_SIMPLEFB"):
             return
         level = self.value("DRM_SIMPLEDRM")
         if level == "n":
@@ -5304,11 +5316,12 @@ class KernelConfig:
                 )
             else:
                 self.enable("IOMMU_SUPPORT IOMMUFD IOMMU_DMA")
-                for name in ("intel", "amd"):
-                    self.set_value(
-                        name.upper() + "_IOMMU",
-                        "y" if name == self.target_vendor else "n",
-                    )
+                if self.target_vendor != "unknown":
+                    for name in ("intel", "amd"):
+                        self.set_value(
+                            name.upper() + "_IOMMU",
+                            "y" if name == self.target_vendor else "n",
+                        )
         if o.NR_CPUS.isdigit() and "NR_CPUS" in self.defined:
             n = int(o.NR_CPUS)
             for sym, clamp in (

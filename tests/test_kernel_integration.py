@@ -180,6 +180,28 @@ class KernelIntegrationTests(unittest.TestCase):
         )
         self.assert_values(**current, HZ="1000")
 
+    def test_real_profiles_accept_a_disabled_model_or_tick(self):
+        """Kconfig picks another member itself, which the profile must not have turned off."""
+        self.prepare_baseline(EXPERT="y")
+        baseline = self.config.read_bytes()
+        for profile, disabled in (
+            ("server", "PREEMPT_NONE"),
+            ("server", "PREEMPT_LAZY"),
+            ("server", "NO_HZ_IDLE"),
+            ("desktop", "PREEMPT"),
+            ("realtime", "PREEMPT"),
+            ("realtime", "PREEMPT_RT"),
+            ("realtime", "NO_HZ_FULL"),
+        ):
+            if disabled not in self.symbols:
+                continue
+            with self.subTest(profile=profile, disabled=disabled):
+                self.config.write_bytes(baseline)
+                self.assert_success(
+                    self.run_script("--strict", f"--optimization-profile={profile}", f"--disable-symbols={disabled}")
+                )
+                self.assert_values(**{disabled: "n"})
+
     def test_real_memory_ecc_drivers_follow_dimm_evidence_and_keep_mce(self):
         host = self.use_native_host()
         (host / "proc/cpuinfo").write_text("vendor_id : AuthenticAMD\ncpu family : 25\nmodel : 97\n")
