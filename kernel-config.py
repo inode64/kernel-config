@@ -1075,7 +1075,7 @@ BUS_PARENTS = {
     "pci_express": ("PCI", "PCIEPORTBUS"),
     "usb": ("USB_SUPPORT", "USB"),
     # A SCSI device needs no host adapter menu: AHCI, USB storage and NVMe are
-    # outside SCSI_LOWLEVEL. The shell adds it for drivers inside that menu.
+    # outside SCSI_LOWLEVEL. driver_parents() adds it for drivers inside that menu.
     "scsi": ("BLOCK", "SCSI"),
     "ata": ("BLOCK", "SCSI", "ATA"),
     "nvme": ("BLOCK",),
@@ -2932,7 +2932,7 @@ Notes:
   --dry-run ends with the list of config symbols that would change and leaves the real file untouched.
   --check validates inputs and prerequisites without running make or probing modules.
   --audit-kconfig reports textual warnings and exits without applying tuning or running make.
-  Audit mode accepts Kconfig-only snapshots and an optional .config; needs Python 3.11+.
+  Audit mode accepts Kconfig-only snapshots and an optional .config.
   --strict rejects unmet config requests and changed protected symbols after olddefconfig.
   --sched-cache accepts: none, on, off (default: none).
   --kernel-compression accepts: keep, gzip, bzip2, lzma, xz, lzo, lz4, zstd.
@@ -2978,7 +2978,7 @@ Notes:
   --numa-balancing-mode accepts: auto, on, or off.
   --native-cpu accepts: none, auto, on, or off. auto detects local hardware acceleration;
     on also enables -march=native (x86_64, kernel 6.16+; build on the target CPU).
-  --native-arch (alias --nativer-arch) adds detected local device support; needs Python 3.11+.
+  --native-arch (alias --nativer-arch) adds detected local device support.
   --cpu-vendor-filter accepts: none, auto, amd, intel.
   --video-support accepts: none, auto, amd, intel, nvidia, nouveau, ast, mgag200.
   --host-type accepts: none, auto, baremetal (alias: native), qemu (alias: kvm), vmware, hyperv, virtualbox.
@@ -2990,8 +2990,8 @@ Notes:
   --numa-support accepts: none, auto, on, off.
   --platform-drivers accepts: none, auto (default: none). auto requests the platform drivers evidenced by /sys/bus/acpi, /sys/class/dmi, /sys/bus/pci and /proc/cpuinfo on the running host, printing the evidence for each symbol.
   --intel-idxd accepts: none, auto, on, off. auto checks bound IDXD devices and CPU MOVDIR64B support.
-  --ipmi-ssif accepts: none, auto, on, off. auto checks SMBIOS and bound IPMI drivers (Python 3.11+).
-  --serial-support accepts: none, auto (default: none). auto prunes unused native UARTs on x86 ACPI hosts, preserving USB serial, PS/2, consoles and uncertain inventories; requires Python 3.11+.
+  --ipmi-ssif accepts: none, auto, on, off. auto checks SMBIOS and bound IPMI drivers.
+  --serial-support accepts: none, auto (default: none). auto prunes unused native UARTs on x86 ACPI hosts, preserving USB serial, PS/2, consoles and uncertain inventories.
   --nr-cpus accepts: none, auto, or a positive integer.
   --protected-config-symbols accepts a comma-separated list such as CONFIG_FOO,CONFIG_BAR.
   --prune-unused-modules requires root, a configured tree matching the running kernelrelease, and only probes direct one-symbol/one-module Kbuild mappings.
@@ -3522,8 +3522,6 @@ VENDOR_FILES = {
     "drivers/idle/Kconfig",
     "drivers/iommu/amd/Kconfig",
     "drivers/iommu/intel/Kconfig",
-    "drivers/ntb/amd/Kconfig",
-    "drivers/ntb/intel/Kconfig",
     "drivers/pinctrl/intel/Kconfig",
     "drivers/platform/x86/amd/Kconfig",
     "drivers/platform/x86/amd/hfi/Kconfig",
