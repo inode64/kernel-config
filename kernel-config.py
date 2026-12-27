@@ -3561,8 +3561,7 @@ APP_DRIVERS = {
     "firehol": "NF_TABLES NF_TABLES_IPV4 NF_TABLES_IPV6 IP_SET",
     "firewalld": (
         "NETFILTER NETFILTER_ADVANCED NETFILTER_XTABLES NF_CONNTRACK NF_NAT NF_TABLES "
-        "NF_TABLES_INET NF_TABLES_IPV4 NF_TABLES_IPV6 NF_TABLES_ARP NF_TABLES_BRIDGE "
-        "NF_CONNTRACK_BRIDGE BRIDGE_NETFILTER IP_SET NFT_CT NFT_NAT NFT_MASQ NFT_REDIR NFT_REJECT "
+        "NF_TABLES_INET NF_TABLES_IPV4 NF_TABLES_IPV6 NF_TABLES_ARP IP_SET NFT_CT NFT_NAT NFT_MASQ NFT_REDIR NFT_REJECT "
         "NFT_REJECT_INET NFT_FIB NFT_FIB_INET NFT_FIB_IPV4 NFT_FIB_IPV6 IP_NF_IPTABLES "
         "IP6_NF_IPTABLES"
     ),
@@ -5121,7 +5120,7 @@ class KernelConfig:
         stacks = {
             "amd": "DRM_AMDGPU",
             "intel": "DRM_I915 DRM_XE",
-            "nouveau": "DRM_NOUVEAU FB_NVIDIA",
+            "nouveau": "DRM_NOUVEAU",
             "ast": "DRM_AST",
             "mgag200": "DRM_MGAG200",
         }
@@ -5129,8 +5128,11 @@ class KernelConfig:
             self.parents("DRM")
             self.enable(stacks[mode])
         disabled = [stacks[k] for k in ("amd", "intel", "nouveau") if k != mode]
+        # The older drivers of a stack are never added, only left as they are for its own mode.
         if mode != "amd":
             disabled.append("DRM_RADEON FB_RADEON")
+        if mode != "nouveau":
+            disabled.append("FB_NVIDIA")
         if mode in ("ast", "mgag200"):
             disabled.append(stacks["ast" if mode == "mgag200" else "mgag200"])
         self.disable(" ".join(disabled))
@@ -5291,7 +5293,8 @@ class KernelConfig:
             self.video(o.VIDEO_SUPPORT)
         self.xfs()
         if o.UEFI_SUPPORT == "on":
-            self.enable("EFI EFI_STUB EFI_PARTITION EFIVAR_FS EFI_VARS_PSTORE")
+            self.enable("EFI EFI_STUB EFI_PARTITION EFIVAR_FS")
+            self.prefer("EFI_VARS_PSTORE")
         elif o.UEFI_SUPPORT == "off":
             self.disable(
                 "EFI EFI_STUB EFI_HANDOVER_PROTOCOL EFI_MIXED EFI_ESRT EFI_VARS_PSTORE "
@@ -5622,11 +5625,14 @@ class KernelConfig:
                 print(
                     "    (NFSv4 client tracking: run nfsdcld from nfs-utils before nfsd, or pass --enable-symbols=NFSD_LEGACY_CLIENT_TRACKING)"
                 )
-        if "firehol" in profiles:
-            if "BRIDGE" in drivers or self.overrides.get("BRIDGE", self.value("BRIDGE")) != "n":
+        if "BRIDGE" in drivers or self.overrides.get("BRIDGE", self.value("BRIDGE")) != "n":
+            if "firehol" in profiles:
                 modules.update(dict.fromkeys(("BRIDGE_NETFILTER", "NETFILTER_XT_MATCH_PHYSDEV"), "firehol"))
-            else:
-                print("    (firehol: BRIDGE is off, so the physdev match for bridged traffic is not requested)")
+            if "firewalld" in profiles:
+                drivers.update(("BRIDGE_NETFILTER", "NF_TABLES_BRIDGE", "NF_CONNTRACK_BRIDGE"))
+        else:
+            for app in sorted({"firehol", "firewalld"}.intersection(profiles)):
+                print(f"    ({app}: BRIDGE is off, so the filters for bridged traffic are not requested)")
         names = self.visible(" ".join(drivers))
         loadable = self.visible(" ".join(modules)).split()
         if names:

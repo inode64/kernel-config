@@ -595,6 +595,18 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("CONFIG_BRIDGE_NETFILTER requested=y final=m", result.stderr)
 
+    def test_real_profiles_do_not_require_drivers_of_a_disabled_subsystem(self):
+        for option, parent, drivers in (
+            ("--uefi-support=on", "PSTORE", ("EFI_VARS_PSTORE",)),
+            ("--video-support=nouveau", "FB", ("FB_NVIDIA",)),
+            ("--applications=firewalld", "BRIDGE", ("BRIDGE_NETFILTER", "NF_TABLES_BRIDGE", "NF_CONNTRACK_BRIDGE")),
+        ):
+            with self.subTest(option=option):
+                self.config.write_bytes(self.original)
+                self.prepare_baseline(**{parent: "n"})
+                self.assert_success(self.run_script("--strict", option))
+                self.assert_values(**dict.fromkeys((parent, *drivers), "n"))
+
     def test_real_firehol_requests_physdev_only_with_a_bridge(self):
         for bridge, physdev in (("n", "n"), ("m", "m")):
             with self.subTest(bridge=bridge):

@@ -2061,6 +2061,44 @@ config HID_LED
             self.assert_symbol(symbol, "n")
         self.assert_symbol("NFT_NAT", "y")
 
+    def test_firewalld_filters_bridged_traffic_only_with_a_bridge(self):
+        filters = ("BRIDGE_NETFILTER", "NF_TABLES_BRIDGE", "NF_CONNTRACK_BRIDGE")
+        self.add_symbols("BRIDGE", *filters)
+        for bridge, args, expected in (
+            ("n", ("--applications=firewalld",), "n"),
+            ("y", ("--applications=firewalld",), "y"),
+            ("n", ("--applications=firewalld,docker",), "y"),
+            ("n", ("--applications=firewalld", "--enable-symbols=BRIDGE"), "y"),
+        ):
+            with self.subTest(bridge=bridge, args=args):
+                self.set_baseline_symbols(BRIDGE=bridge, **dict.fromkeys(filters, "n"))
+                self.assert_success(self.run_script("--strict", *args))
+                for sym in filters:
+                    self.assert_symbol(sym, expected)
+
+    def test_uefi_support_registers_the_pstore_backend_only_with_pstore(self):
+        self.add_symbols("EFI", "PSTORE")
+        self.add_kconfig("""
+            config EFI_VARS_PSTORE
+            \ttristate "Register efivars backend for pstore"
+            \tdepends on PSTORE
+        """)
+        for pstore in ("n", "y"):
+            with self.subTest(pstore=pstore):
+                self.set_baseline_symbols(EFI="n", PSTORE=pstore, EFI_VARS_PSTORE="n")
+                self.assert_success(self.run_script("--strict", "--uefi-support=on"))
+                self.assert_symbol("EFI", "y")
+                self.assert_symbol("EFI_VARS_PSTORE", pstore)
+
+    def test_nouveau_does_not_add_the_fbdev_driver_of_the_same_cards(self):
+        self.add_symbols("DRM", "DRM_NOUVEAU", "DRM_I915", "FB_NVIDIA")
+        for option, current, expected in (("nouveau", "n", "n"), ("nouveau", "y", "y"), ("intel", "y", "n")):
+            with self.subTest(option=option, current=current):
+                self.set_baseline_symbols(DRM="y", DRM_NOUVEAU="n", DRM_I915="n", FB_NVIDIA=current)
+                self.assert_success(self.run_script("--strict", f"--video-support={option}"))
+                self.assert_symbol("DRM_NOUVEAU", "y" if option == "nouveau" else "n")
+                self.assert_symbol("FB_NVIDIA", expected)
+
     def test_docker_uses_nft_compat_unless_the_legacy_profile_is_added(self):
         nft = (
             "NFT_COMPAT",
