@@ -1,6 +1,7 @@
 """Snapshot download regressions using local archives instead of the network."""
 
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -38,7 +39,7 @@ class DownloadTests(unittest.TestCase):
         self.root_name = "linux-6.12.100"
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
-    def archive(self, mode="w:xz", extra=(), documentation=True):
+    def archive(self, mode="w:xz", extra=(), documentation=True, image=bytes(range(256))):
         archive = self.root / "fixture.tar"
         entries = [
             ("Kconfig", b"config ROOT\n"),
@@ -54,7 +55,7 @@ class DownloadTests(unittest.TestCase):
             entries.extend(
                 [
                     ("Documentation/index.rst", b"Docs\n"),
-                    ("Documentation/images/logo.bin", bytes(range(256))),
+                    ("Documentation/images/logo.bin", image),
                     ("Documentation/.hidden", b"hidden\n"),
                     ("Documentation/tool.sh", b"#!/bin/sh\nexit 0\n"),
                     ("Documentation/empty/", None),
@@ -185,6 +186,23 @@ class DownloadTests(unittest.TestCase):
         with self.assertRaises((tarfile.TarError, EOFError)):
             self.run_download(archive)
         self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_damaged_archive_is_reported_and_not_published(self):
+        image = hashlib.shake_256().digest(1 << 18)  # Data that does not compress.
+        for mode, position in (("w:xz", 1 << 17), ("w:gz", 1 << 17), ("w:gz", -8)):  # The last one is the checksum.
+            with self.subTest(mode=mode, position=position):
+                data = bytearray(self.archive(mode, image=image).read_bytes())
+                data[position] ^= 0xFF
+                metadata = json.dumps({"releases": [self.release | {"moniker": "mainline"}]}).encode()
+                archive = io.BytesIO(data)
+                archive.headers = {}  # type: ignore[attr-defined]
+                with (
+                    patch.object(download.urllib.request, "urlopen", side_effect=[io.BytesIO(metadata), archive]),
+                    contextlib.redirect_stderr(io.StringIO()) as errors,
+                ):
+                    self.assertEqual(download.main([str(self.output)]), 1)
+                self.assertIn("Error: ", errors.getvalue())
+                self.assertEqual(list(self.output.iterdir()), [])
 
     def test_missing_documentation_is_not_published(self):
         with self.assertRaisesRegex(ValueError, "lacks Kconfig or Documentation"):

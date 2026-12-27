@@ -309,6 +309,10 @@ class CompressionTests(InspectorCase):
         self.assertEqual([m["format"] for m in result["members"]], ["none", "lz4", "gzip"])
         with self.assertRaises(ValueError):
             self.inspect(frame[:-1])
+        # Fewer bytes than a block size are padding only if they are zero.
+        self.assertEqual([m["format"] for m in self.inspect(frame + b"\0" * 3)["members"]], ["lz4"])
+        with self.assertRaisesRegex(ValueError, "truncated legacy LZ4 block size"):
+            self.inspect(frame + b"\1\0\0")
 
     def test_lzo_blocks_and_concatenation(self):
         header = (

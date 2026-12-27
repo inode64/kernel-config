@@ -4,6 +4,7 @@
 import argparse
 import http.client
 import json
+import lzma
 import re
 import shutil
 import sys
@@ -11,6 +12,7 @@ import tarfile
 import tempfile
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path, PurePosixPath
 
 RELEASES_URL = "https://www.kernel.org/releases.json"
@@ -82,6 +84,9 @@ def download_snapshot(release, destination):
         print(f"Extracting Kconfig* and Documentation for {release['version']}...", flush=True)
         with tarfile.open(archive_path, "r:*") as archive:
             members = [member for member in archive if keep_member(member, root_name)]
+            # tarfile stops before the end of the stream, where gzip has its only checksum.
+            while archive.fileobj.read(1 << 16):
+                pass
             archive.extractall(stage / "tree", members=members, filter="data")
         tree = stage / "tree" / root_name
         if not (tree / "Kconfig").is_file() or not (tree / "Documentation").is_dir():
@@ -131,6 +136,8 @@ def main(argv=None):
         tarfile.TarError,
         urllib.error.URLError,
         http.client.HTTPException,
+        lzma.LZMAError,
+        zlib.error,
     ) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

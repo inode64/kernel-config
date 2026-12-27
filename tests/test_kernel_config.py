@@ -920,6 +920,23 @@ class ScriptTests(unittest.TestCase):
         self.assert_symbol("PSI_DEFAULT_DISABLED", "n")
         self.assert_symbol("ZSWAP", "n")
 
+    def test_profile_statistics_give_way_to_the_observability_prunes(self):
+        server_only = ("CPU_FREQ_STAT", "IRQ_TIME_ACCOUNTING")
+        self.add_symbols(*server_only, "PSI", "PSI_DEFAULT_DISABLED")
+        self.set_baseline_symbols(PSI="n", **dict.fromkeys(server_only, "n"))
+        for profile, prune, psi, others in (
+            ("server", (), "y", "y"),
+            ("desktop", (), "y", "n"),
+            ("server", ("--prune-observability",), "n", "n"),
+            ("server", ("--prune-debug-trace",), "n", "n"),
+        ):
+            with self.subTest(profile=profile, prune=prune):
+                self.config.write_text(self.baseline)
+                self.assert_success(self.run_script("--strict", f"--optimization-profile={profile}", *prune))
+                self.assert_symbol("PSI", psi)
+                for sym in server_only:
+                    self.assert_symbol(sym, others)
+
     def test_keep_controls_preserve_baseline(self):
         self.add_symbols(
             "PREEMPT",
@@ -1018,6 +1035,11 @@ class ScriptTests(unittest.TestCase):
                 self.assert_symbol("ZSWAP_DEFAULT_ON", "y")
                 for other in algorithms:
                     self.assert_symbol(f"ZSWAP_COMPRESSOR_DEFAULT_{other.upper()}", "y" if algorithm == other else "n")
+        # The compressor alone builds zswap, but does not turn it on at boot.
+        self.set_baseline_symbols(ZSWAP="n", ZSWAP_DEFAULT_ON="n")
+        self.assert_success(self.run_script("--strict", "--zswap-compressor=lz4"))
+        self.assert_symbol("ZSWAP", "y")
+        self.assert_symbol("ZSWAP_DEFAULT_ON", "n")
 
     def test_compression_preset_enables_swap_without_an_optimization_profile(self):
         self.add_symbols("SWAP")
@@ -2309,7 +2331,8 @@ config HID_LED
         ):
             with self.subTest(chip=chip, core=core):
                 self.set_baseline_symbols(TCG_TPM=chip, HW_RANDOM=core, HW_RANDOM_TPM="n")
-                self.assert_success(self.run_script("--strict", "--tpm-support=on"))
+                # Without a TPM in the host: "on" does not depend on it.
+                self.assert_success(self.run_script("--strict", "--tpm-support=on", env=self.make_host_root()))
                 self.assert_symbol("HW_RANDOM_TPM", expected)
 
     def test_tpm_transport_of_a_built_in_driver(self):
@@ -4870,6 +4893,29 @@ config HID_LED
                 self.assert_success(result)
                 self.assertIn("Could not detect host type", result.stdout)
                 self.assert_symbol("KVM_GUEST", "y")
+
+    def test_hyper_v_without_vmbus_is_told_from_microsoft_hardware(self):
+        host = Path(self.make_host_root(sys_vendor="Microsoft Corporation")["KC_HOST_ROOT"])
+        for product, flag, expected in (
+            ("Virtual Machine", "hypervisor", "hyperv"),
+            ("Surface Laptop", "sse2", "baremetal"),
+        ):
+            with self.subTest(product=product):
+                (host / "sys/class/dmi/id/product_name").write_text(product + "\n")
+                config = SimpleNamespace(
+                    host=kernel_config.Host(host), cpuinfo=f"processor : 0\nflags : {flag}\n", pci=[]
+                )
+                self.assertEqual(kernel_config.KernelConfig.detect_type(config), expected)
+
+    def test_cpu_count_of_every_form_of_the_sysfs_list(self):
+        host = Path(self.make_host_root()["KC_HOST_ROOT"])
+        present = host / "sys/devices/system/cpu/present"
+        present.parent.mkdir(parents=True, exist_ok=True)
+        config = SimpleNamespace(host=kernel_config.Host(host), flags=[])
+        for text, count in (("0", "1"), ("0-7", "8"), ("0-3,8,10-11", "7")):
+            with self.subTest(text=text):
+                present.write_text(text + "\n")
+                self.assertEqual(kernel_config.KernelConfig.detect_cpus(config), count)
 
     def test_host_type_auto_preserves_guest_drivers_when_cross_compiling(self):
         self.add_symbols("HYPERVISOR_GUEST", "KVM_GUEST", "VIRTIO_PCI", "VIRTIO_BLK")
