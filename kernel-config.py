@@ -2923,6 +2923,7 @@ Options:
   --prune-insecure
   --prune-radios
   --prune-dma-attack-surface
+  --bash-completion
   -h, --help
 
 Notes:
@@ -2998,7 +2999,8 @@ Notes:
   --protected-config-symbols accepts a comma-separated list such as CONFIG_FOO,CONFIG_BAR.
   --prune-unused-modules requires root, a configured tree matching the running kernelrelease, and only probes direct one-symbol/one-module Kbuild mappings.
   --applications accepts a comma-separated list of app profiles.
-  KERNEL_SRCDIR and CONFIG_FILE can be passed as positional arguments or via flags."""
+  KERNEL_SRCDIR and CONFIG_FILE can be passed as positional arguments or via flags.
+  --bash-completion prints a script that makes bash complete these options and their values."""
 
 KeepOnOff = Literal["keep", "on", "off"]
 AutoOnOff = Literal["auto", "on", "off"]
@@ -3166,6 +3168,15 @@ APPLICATIONS = [
     "python",
     "rasdaemon",
 ]
+# The settings that take none, auto, on or off, each with the other names of on.
+SUPPORT_ALIASES = {
+    "UEFI_SUPPORT": {"uefi"},
+    "INITRD_SUPPORT": {"initrd", "initramfs"},
+    "TPM_SUPPORT": {"tpm"},
+    "DMA_ENGINE_SUPPORT": {"dma", "dmaengine"},
+    "IOMMU_SUPPORT": {"iommu"},
+    "NUMA_SUPPORT": {"numa"},
+}
 GUESTS = {"qemu", "vmware", "hyperv", "virtualbox"}
 # SMBIOS type 3 chassis: desktops, portables, tablets and small PCs; racks, blades and multi-system chassis.
 DESKTOP_CHASSIS = {"3", "4", "6", "7", "8", "9", "10", "13", "14", "15", "16", "24", "30", "31", "32", "35", "36"}
@@ -3201,6 +3212,44 @@ def default_tree():
     return cwd
 
 
+BASH_COMPLETION = r"""# bash completion for kernel-config.py: source <(./kernel-config.py --bash-completion)
+_kernel_config() {
+    local line=${COMP_LINE:0:COMP_POINT} words
+    read -ra words <<<"$line"
+    [[ $line == *[[:space:]] ]] && words+=("")
+    local typed=${words[-1]} option=${words[-2]}
+    local value=$typed
+    if [[ $typed == --*=* ]]; then
+        option=${typed%%=*} value=${typed#*=}
+    fi
+    local -A values=(
+@VALUES@
+    )
+    local candidates=${values[$option]}
+    if [[ -z $candidates ]]; then
+        [[ $typed == -* && $typed != *=* ]] || return
+        candidates="@OPTIONS@"
+    fi
+    # --applications takes several values, with commas between them.
+    local given=
+    [[ $value == *,* ]] && given=${value%,*},
+    mapfile -t COMPREPLY < <(compgen -P "${typed%"$value"}$given" -W "$candidates" -- "${value#"$given"}")
+    # Bash also splits words at "=", and replaces only the last part, $2: what comes before it is taken off.
+    COMPREPLY=("${COMPREPLY[@]#"${typed%"$2"}"}")
+}
+complete -o default -F _kernel_config kernel-config.py"""
+
+
+def bash_completion():
+    values = CHOICES | dict.fromkeys(SUPPORT_ALIASES, "none auto on off")
+    values |= {"NR_CPUS": "none auto", "APPLICATIONS": " ".join(APPLICATIONS)}
+    listed = "\n".join(
+        f'        [--{name.lower().replace("_", "-")}]="{accepted}"' for name, accepted in values.items()
+    )
+    options = re.findall(r"(?<![\w-])--?[a-z][a-z0-9-]*", USAGE.partition("Options:")[2].partition("Notes:")[0])
+    return BASH_COMPLETION.replace("@VALUES@", listed).replace("@OPTIONS@", " ".join(options))
+
+
 def parse_arguments(argv: list[str]) -> tuple[Options, set[str], Path, str]:
     options: dict[str, Any] = dict(DEFAULTS, ALL_OPTIMIZATIONS=False)
     paths = {"KSRCDIR": "", "CONFIG_FILE": ""}
@@ -3226,6 +3275,9 @@ def parse_arguments(argv: list[str]) -> tuple[Options, set[str], Path, str]:
     for arg in args:
         if arg in ("-h", "--help"):
             print(USAGE)
+            raise SystemExit(0)
+        if arg == "--bash-completion":
+            print(bash_completion())
             raise SystemExit(0)
         if arg == "--":
             positional.extend(args)
@@ -3289,14 +3341,7 @@ def validate_options(o: Options) -> None:
         if value not in choices.split():
             raise ValueError(f"Invalid {name}: {value} (use {', '.join(choices.split())})")
         setattr(o, name, value)
-    for name, aliases in {
-        "UEFI_SUPPORT": {"uefi"},
-        "INITRD_SUPPORT": {"initrd", "initramfs"},
-        "TPM_SUPPORT": {"tpm"},
-        "DMA_ENGINE_SUPPORT": {"dma", "dmaengine"},
-        "IOMMU_SUPPORT": {"iommu"},
-        "NUMA_SUPPORT": {"numa"},
-    }.items():
+    for name, aliases in SUPPORT_ALIASES.items():
         value = getattr(o, name).lower()
         if value in YES | aliases:
             value = "on"

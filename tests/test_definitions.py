@@ -4,6 +4,7 @@ import os
 import re
 import runpy
 import shlex
+import subprocess
 import tempfile
 import unittest
 from contextlib import chdir
@@ -34,6 +35,19 @@ def validated(*argv):
     return options
 
 
+def complete(line):
+    """What bash offers for the last word of a line, as it runs the function of the completion script."""
+    script = kernel_config.bash_completion() + '\n_kernel_config "" "$1"\nprintf "%s\\n" "${COMPREPLY[@]}"'
+    run = subprocess.run(
+        ["bash", "--norc", "-c", script, "bash", re.split("[ =]", line)[-1]],
+        env=os.environ | {"COMP_LINE": line, "COMP_POINT": str(len(line))},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return run.stdout.split()
+
+
 class DefinitionTests(unittest.TestCase):
     def test_help_lists_every_setting_as_a_flag(self):
         listed = {line.split()[0] for line in kernel_config.USAGE.splitlines() if line.startswith("  --")}
@@ -48,6 +62,29 @@ class DefinitionTests(unittest.TestCase):
             with self.subTest(setting=name):
                 self.assertTrue(text, f"the help does not say what {flag(name)} accepts")
                 self.assertEqual(set(choices.split()) - set(re.findall(r"[\w-]+", text)), set())
+
+    def test_bash_completes_options_and_values(self):
+        for line, offered in {
+            "--thp-": ["--thp-shmem"],
+            "--dry-run --bash": ["--bash-completion"],
+            "--thp a": ["always"],
+            "--thp=": kernel_config.CHOICES["THP"].split(),
+            "--thp always ": [],
+            "--tpm-support=o": ["on", "off"],
+            "--nr-cpus ": ["none", "auto"],
+            "--applications docker,firew": ["docker,firewalld"],
+            "--applications=docker,wire": ["docker,wireguard"],
+            "--enable-symbols=": [],
+            "/usr/src/linux": [],
+        }.items():
+            with self.subTest(line=line):
+                self.assertEqual(complete("./kernel-config.py " + line), offered)
+
+    def test_bash_completes_every_setting(self):
+        offered = complete("./kernel-config.py -")
+        for name in kernel_config.DEFAULTS:
+            with self.subTest(setting=name):
+                self.assertIn(flag(name), offered)
 
     def test_preset_names_settings_with_valid_values(self):
         types = get_type_hints(kernel_config.Options)

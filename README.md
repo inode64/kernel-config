@@ -99,6 +99,12 @@ Boolean flags are off unless enabled explicitly with `--foo`. For `VAR=VALUE` an
 
 `--all-optimizations` is flag-only. Do not pass `ALL_OPTIMIZATIONS=true|false` or `--all-optimizations=<value>`.
 
+`--bash-completion` prints a script that makes bash complete the options and the values that they accept, for `./kernel-config.py` as well as for a copy in `PATH`. Load it in the current shell with the command below. With the `bash-completion` package installed, every shell loads it if you save it as `~/.local/share/bash-completion/completions/kernel-config.py`.
+
+```bash
+source <(./kernel-config.py --bash-completion)
+```
+
 `--dry-run` is a boolean flag. When enabled, the script ends with the list of `.config` symbols that would change and leaves the real file untouched.
 
 `PROTECTED_CONFIG_SYMBOLS` accepts a comma-separated list of symbols that the script must not modify. Symbols may be passed as `FOO` or `CONFIG_FOO`. Protecting the enabled member of a Kconfig choice, such as `HZ_1000`, keeps an optimization profile from selecting another one.
