@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download Kconfig/Documentation snapshots of the latest release in each tracked branch and of mainline."""
+"""Download Kconfig/Documentation snapshots of the latest release of each maintained series and of mainline."""
 
 import argparse
 import http.client
@@ -14,31 +14,33 @@ import urllib.request
 from pathlib import Path, PurePosixPath
 
 RELEASES_URL = "https://www.kernel.org/releases.json"
-BRANCHES = ("6.12", "6.18", "7.3")
+# kernel-config.py supports no older series.
+OLDEST_SERIES = (6, 12)
 
 
 def select_releases(releases):
-    selected = []
-    for branch in BRANCHES:
-        matches = [
-            release
-            for release in releases
-            if re.fullmatch(re.escape(branch) + r"\.\d+", release["version"])
-            and release["moniker"] in ("stable", "longterm")
-        ]
-        if not matches:
-            raise ValueError(f"No stable release found for {branch}.x")
-        selected.append(max(matches, key=lambda release: int(release["version"].split(".")[-1])))
-    mainline = [release for release in releases if release["moniker"] == "mainline"]
-    if len(mainline) != 1:
+    """The latest release of every series that kernel.org lists as maintained, oldest first.
+
+    No series is named here: a stable one leaves the list a few weeks after the next one is released.
+    """
+    if sum(release["moniker"] == "mainline" for release in releases) != 1:
         raise ValueError("Expected one mainline release in kernel.org metadata")
-    selected.extend(mainline)
-    for release in selected:
-        if not re.fullmatch(r"\d+\.\d+(?:\.\d+)?(?:-rc\d+)?", release["version"]):
+    latest: dict[tuple[int, int], tuple[int, dict[str, str]]] = {}
+    for release in releases:
+        if release["moniker"] not in ("mainline", "stable", "longterm") or release["iseol"]:
+            continue
+        match = re.fullmatch(r"(\d+)\.(\d+)(?:\.(\d+)|-rc\d+)?", release["version"])
+        if not match:
             raise ValueError(f"Invalid kernel version: {release['version']!r}")
+        series, patch = (int(match[1]), int(match[2])), int(match[3] or 0)
+        if series < OLDEST_SERIES:
+            continue
         if not (release.get("source") or "").startswith("https://"):
             raise ValueError(f"Missing HTTPS source URL for {release['version']}")
-    return selected
+        # Until the next candidate, mainline is still the release that the first stable one replaces.
+        if series not in latest or patch > latest[series][0]:
+            latest[series] = patch, release
+    return [release for _, (_, release) in sorted(latest.items())]
 
 
 def keep_member(member, root_name):
@@ -98,7 +100,8 @@ def download_snapshot(release, destination):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description=f"Download Kconfig/Documentation snapshots of the latest {', '.join(BRANCHES)} and mainline releases."
+        description="Download Kconfig/Documentation snapshots of the latest release of each series that kernel.org "
+        f"maintains, from {OLDEST_SERIES[0]}.{OLDEST_SERIES[1]} on, and of mainline."
     )
     parser.add_argument(
         "destination",

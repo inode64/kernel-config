@@ -19,13 +19,12 @@ download = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(download)
 
 
-def release(version, moniker="longterm"):
-    return {"version": version, "moniker": moniker, "source": f"https://cdn.kernel.org/linux-{version}.tar.xz"}
+def release(version, moniker="longterm", iseol=False):
+    source = f"https://cdn.kernel.org/linux-{version}.tar.xz"
+    return {"version": version, "moniker": moniker, "source": source, "iseol": iseol}
 
 
-def latest(patch=10):
-    """One release per branch the script tracks, plus mainline, so a new branch needs no test edit."""
-    return [release(f"{branch}.{patch}") for branch in download.BRANCHES] + [release("7.4-rc3", "mainline")]
+RELEASES = [release("7.4-rc3", "mainline"), release("7.3.10", "stable"), release("6.18.10"), release("6.12.10")]
 
 
 class DownloadTests(unittest.TestCase):
@@ -87,22 +86,38 @@ class DownloadTests(unittest.TestCase):
                 self.assertEqual(request.get_header("User-agent"), "kernel-config-snapshots/1.0")
                 return result
 
-    def test_selects_numeric_latest_stable_and_mainline(self):
-        # 9 sorts after 100 as text; untracked branches and release candidates are ignored.
-        releases = [
-            *latest(9),
-            *latest(100)[:-1],
-            release("5.4.1", "stable"),
-            release(f"{download.BRANCHES[0]}.999-rc1", "stable"),
-        ]
-        expected = [f"{branch}.100" for branch in download.BRANCHES] + ["7.4-rc3"]
-        self.assertEqual([item["version"] for item in download.select_releases(releases)], expected)
-        releases[len(download.BRANCHES)] = release("7.4", "mainline")
-        self.assertEqual(download.select_releases(releases)[-1]["version"], "7.4")
+    def select(self, *releases):
+        return [item["version"] for item in download.select_releases(releases)]
 
-    def test_missing_branch_or_mainline_fails(self):
-        for releases in ([release("6.18.1"), release("7.4", "mainline")], [release("6.12.1"), release("6.18.1")]):
-            with self.subTest(releases=releases), self.assertRaises(ValueError):
+    def test_follows_the_series_that_kernel_org_maintains(self):
+        old = [release("6.6.166"), release("5.15.227", iseol=True), release("next-20261221", "linux-next")]
+        lts = [release("6.18.71"), release("6.12.123")]
+        cases = {
+            "candidate": ([release("7.4-rc7", "mainline"), release("7.3.10", "stable")], ["7.3.10", "7.4-rc7"]),
+            "released": ([release("7.4", "mainline"), release("7.3.11", "stable")], ["7.3.11", "7.4"]),
+            # The first stable release replaces mainline until the next candidate, and the previous series ends.
+            "first stable": (
+                [release("7.4", "mainline"), release("7.4.1", "stable"), release("7.3.12", "stable", iseol=True)],
+                ["7.4.1"],
+            ),
+            "next series": ([release("7.5-rc1", "mainline"), release("7.4.10", "stable")], ["7.4.10", "7.5-rc1"]),
+            "no point release yet": ([release("7.5-rc1", "mainline"), release("7.4", "stable")], ["7.4", "7.5-rc1"]),
+            "new longterm": ([release("7.10-rc1", "mainline"), release("7.9.3")], ["7.9.3", "7.10-rc1"]),
+        }
+        for name, (current, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.select(*current, *lts, *old), ["6.12.123", "6.18.71", *expected])
+
+    def test_unusable_metadata_fails(self):
+        mainline = release("7.4", "mainline")
+        for releases, error in (
+            ([release("6.12.1"), release("6.18.1")], "one mainline"),
+            ([mainline, mainline], "one mainline"),
+            ([mainline, release("6.18.1/../..")], "Invalid kernel version"),
+            ([mainline, release("6.18.1") | {"source": "http://cdn.kernel.org/linux.tar.xz"}], "Missing HTTPS"),
+            ([mainline, release("6.18.1") | {"source": None}], "Missing HTTPS"),
+        ):
+            with self.subTest(error=error, releases=releases), self.assertRaisesRegex(ValueError, error):
                 download.select_releases(releases)
 
     def test_preserves_all_documentation_and_only_kconfigs_elsewhere(self):
@@ -189,7 +204,7 @@ class DownloadTests(unittest.TestCase):
 
     def test_main_preflights_all_destinations_before_downloading(self):
         (self.output / "linux-7.4-rc3").mkdir()
-        metadata = io.BytesIO(json.dumps({"releases": latest()}).encode())
+        metadata = io.BytesIO(json.dumps({"releases": RELEASES}).encode())
         with patch.object(download.urllib.request, "urlopen", return_value=metadata) as urlopen:
             with contextlib.redirect_stderr(io.StringIO()) as errors:
                 self.assertEqual(download.main([str(self.output)]), 1)
@@ -198,9 +213,8 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual([path.name for path in self.output.iterdir()], ["linux-7.4-rc3"])
 
     def test_main_downloads_every_release_in_current_directory(self):
-        releases = latest()
-        responses = {download.RELEASES_URL: json.dumps({"releases": releases}).encode()}
-        for item in releases:
+        responses = {download.RELEASES_URL: json.dumps({"releases": RELEASES}).encode()}
+        for item in RELEASES:
             self.root_name = f"linux-{item['version']}"
             mode = "w:gz" if item["moniker"] == "mainline" else "w:xz"
             responses[item["source"]] = self.archive(mode).read_bytes()
@@ -217,7 +231,7 @@ class DownloadTests(unittest.TestCase):
         ):
             self.assertEqual(download.main([]), 0)
         self.assertEqual(
-            {path.name for path in self.output.iterdir()}, {f"linux-{item['version']}" for item in releases}
+            {path.name for path in self.output.iterdir()}, {f"linux-{item['version']}" for item in RELEASES}
         )
         for tree in self.output.iterdir():
             self.assertEqual((tree / "Kconfig").read_bytes(), b"config ROOT\n")
