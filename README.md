@@ -246,7 +246,7 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
 
   - `server`
     Prioritizes throughput and stable background behavior:
-    Preemption preference is `PREEMPT_NONE`, then `PREEMPT_LAZY`, `PREEMPT_VOLUNTARY`, or full preemption, skipping a model whose direct dependencies are unmet. From Linux 7.4 (`7dadeaa6`, "sched: Further restrict the preemption modes") `PREEMPT_NONE` depends on `ARCH_NO_PREEMPT` and `PREEMPT_VOLUNTARY` depends on `!ARCH_HAS_PREEMPT_LAZY`. x86, arm64 and the other lazy-preemption architectures therefore get `PREEMPT_LAZY`, the model upstream left in place of the old server and voluntary choices. A config migrated from 6.18 still lists `PREEMPT_NONE`; the profile does not request it once the dependency is unmet, because strict mode would reject the run. It requests `NO_HZ_IDLE` and a low timer rate preference (`HZ_100`, then `HZ_250`, `HZ_300`, `HZ_1000`). `NO_HZ_FULL` is left to the realtime profile and to `--tick-mode=full`: `Documentation/timers/no_hz.rst` says adaptive ticks should not be enabled by default, and selecting it removes `TICK_CPU_ACCOUNTING` (`VIRT_CPU_ACCOUNTING_GEN`, which it forces, is documented as a significant cost and "only useful if you are working on the full dynticks subsystem"). The `HAVE_CONTEXT_TRACKING_USER` and `HAVE_VIRT_CPU_ACCOUNTING_GEN` symbols are architecture capabilities, enabled on every 64-bit x86 build, so they are not evidence that the baseline wanted full dynticks.
+    Preemption preference is `PREEMPT_NONE`, then `PREEMPT_LAZY`, `PREEMPT_VOLUNTARY`, or full preemption, skipping a model whose direct dependencies are unmet. From Linux 7.0 (`7dadeaa6`, "sched: Further restrict the preemption modes") `PREEMPT_NONE` depends on `ARCH_NO_PREEMPT` and `PREEMPT_VOLUNTARY` depends on `!ARCH_HAS_PREEMPT_LAZY`. x86, arm64 and the other lazy-preemption architectures therefore get `PREEMPT_LAZY`, the model upstream left in place of the old server and voluntary choices. A config migrated from 6.18 still lists `PREEMPT_NONE`; the profile does not request it once the dependency is unmet, because strict mode would reject the run. It requests `NO_HZ_IDLE` and a low timer rate preference (`HZ_100`, then `HZ_250`, `HZ_300`, `HZ_1000`). `NO_HZ_FULL` is left to the realtime profile and to `--tick-mode=full`: `Documentation/timers/no_hz.rst` says adaptive ticks should not be enabled by default, and selecting it removes `TICK_CPU_ACCOUNTING` (`VIRT_CPU_ACCOUNTING_GEN`, which it forces, is documented as a significant cost and "only useful if you are working on the full dynticks subsystem"). The `HAVE_CONTEXT_TRACKING_USER` and `HAVE_VIRT_CPU_ACCOUNTING_GEN` symbols are architecture capabilities, enabled on every 64-bit x86 build, so they are not evidence that the baseline wanted full dynticks.
     It also enables `SCHED_CACHE` and Multi-Gen LRU when those symbols are available.
     Memory: zswap on with the `zstd` default compressor (falls back to `lz4`), `ZSWAP_SHRINKER_DEFAULT_ON`, `PERSISTENT_HUGE_ZERO_FOLIO`, and `RSEQ_SLICE_EXTENSION` when present.
     CPU time accounting switches to `TICK_CPU_ACCOUNTING` unless the selected tick mode uses `NO_HZ_FULL`.
@@ -414,7 +414,8 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
   Discovery reads all available sysfs buses/classes, block devices and
   `/proc/self/mountinfo`. It uses each device's bound module or its modalias
   (including MDIO `phy_id` aliases) and the running kernel's installed module
-  metadata, falls back to matching unbound ACPI, I2C, WMI, platform-device
+  metadata (when several modules match, the name of the bound driver decides),
+  falls back to matching unbound ACPI, I2C, WMI, platform-device
   and hwmon DMI board identifiers directly against the target kernel sources
   (`--kernel-srcdir`)
   when installed module metadata is missing, and then reuses the target tree's
@@ -452,7 +453,8 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
   the remaining drivers. Active SCSI disks/optical/tape drives, USB storage/UAS,
   md RAID levels, dm layers (LVM thin/cache/snapshot/RAID/writecache/VDO,
   multipath, LUKS, dm-integrity), and mounted local/network filesystems (with
-  VFAT NLS codepages/iocharsets) add their required support.
+  VFAT NLS codepages/iocharsets; ext2 and ext3 through the ext4 driver) add
+  their required support.
   `PCI_MSI` requires allocated interrupts in a detected PCI device's
   `msi_irqs`; posted MSI has the stronger `NATIVE_CPU` checks above.
 
@@ -516,7 +518,7 @@ Overridden settings are skipped before applying their dependencies. RT and NUMA 
 
   Preserves `DRM_FBDEV_EMULATION`, whose legacy-labelled prompt still supplies the framebuffer console for DRM drivers.
 
-  From Linux 7.4, which deprecates `SYSFB_SIMPLEFB`, moves simpledrm users to its documented replacements: `DRM_EFIDRM` (with EFI) and `DRM_VESADRM` (on x86), at the level of `DRM_SIMPLEDRM`, so the early console (initramfs prompts, a rescue shell over a BMC) survives. A console on the fbdev simplefb driver keeps `SYSFB_SIMPLEFB`; with no user it is simply disabled.
+  From Linux 7.3, which deprecates `SYSFB_SIMPLEFB`, moves simpledrm users to its documented replacements: `DRM_EFIDRM` (with EFI) and `DRM_VESADRM` (on x86), at the level of `DRM_SIMPLEDRM`, so the early console (initramfs prompts, a rescue shell over a BMC) survives. A console on the fbdev simplefb driver keeps `SYSFB_SIMPLEFB`; with no user it is simply disabled.
 
   Keeps `CEPH_FS_INLINE_DATA` (7.4+, deprecated, default `n`) as the baseline has it. Without it the CephFS client takes every inode as having no inline data, so a file whose data is still inline in the MDS reads empty without an error; it is only enabled for such a filesystem. The `ceph` profile reports when it is off, so `ceph fs get <fs>` can be checked (`inline_data disabled`) and old inline files uninlined with an MDS scrub before moving a client to 7.4.
 
@@ -594,7 +596,7 @@ The `nfs-server` application profile no longer enables `NFSD_FLEXFILELAYOUT`, wh
 
 Lists are comma-separated and default to `none`. Names are case-sensitive, with an optional `CONFIG_` prefix. For example, `SND_SOC_AMD_ACP3x` contains a lowercase `x`; it is distinct from `SND_SOC_AMD_ACP3X`. The same case preservation applies to protected symbols, discovery, module mappings, validation, and dry-run output.
 
-These lists apply after profiles and other tuning controls. Enabling a parent that a profile pruned restores only the parent: its children that were already requested off stay off (`--enable-symbols=DEBUG_FS` under `--all-optimizations` keeps `BLK_DEBUG_FS=n`). Enabling a member of a Kconfig choice turns the other members off: `--enable-symbols=HZ_300` replaces `HZ_1000`, or the frequency that a profile selects. Conflicting requests for the same symbol are rejected. Protected symbols remain protected, and `--strict` rejects requests that Kconfig cannot retain. When a request does not survive `olddefconfig`, the diagnostic lists the `depends on` terms that evaluate to `n` in the final configuration, for example `Unmet request: CONFIG_EDAC requested=y final=n (check Kconfig dependencies/choices; depends on HAS_IOMEM && EDAC_SUPPORT && RAS; unmet: RAS=n)`; a reverted disable request names its active selectors instead. The hint evaluates symbol terms, `!`, `&&`, `||` and parentheses; comparisons and conditions inherited from `if`/`menu` blocks are not evaluated. Non-toggle options cannot be changed through these lists. The options configure a future kernel build; they do not unload, blacklist, install, or delete modules from the running system.
+These lists apply after profiles and other tuning controls. Enabling a parent that a profile pruned restores only the parent: its children that were already requested off stay off (`--enable-symbols=DEBUG_FS` under `--all-optimizations` keeps `BLK_DEBUG_FS=n`). Enabling a member of a Kconfig choice turns the other members off: `--enable-symbols=HZ_300` replaces `HZ_1000`, or the frequency that a profile selects. A profile does not select a member that `--disable-symbols` lists: with `PREEMPT_NONE` disabled, `server` takes its next preemption model. Without a replacement Kconfig returns to the default of the choice, so to leave that default (`CC_OPTIMIZE_FOR_PERFORMANCE`, `TICK_CPU_ACCOUNTING`), enable the member you want instead of disabling it. Conflicting requests for the same symbol are rejected. Protected symbols remain protected, and `--strict` rejects requests that Kconfig cannot retain. When a request does not survive `olddefconfig`, the diagnostic lists the `depends on` terms that evaluate to `n` in the final configuration, for example `Unmet request: CONFIG_EDAC requested=y final=n (check Kconfig dependencies/choices; depends on HAS_IOMEM && EDAC_SUPPORT && RAS; unmet: RAS=n)`; a reverted disable request names its active selectors instead. The hint evaluates symbol terms, `!`, `&&`, `||` and parentheses; comparisons and conditions inherited from `if`/`menu` blocks are not evaluated. Non-toggle options cannot be changed through these lists. The options configure a future kernel build; they do not unload, blacklist, install, or delete modules from the running system.
 
 ```bash
 # Preview an audited removal while retaining the required audio drivers.
@@ -648,11 +650,12 @@ These options change kernel build configuration and defaults. They do not create
 
   Notes:
   `amd` enables `DRM_AMDGPU` and leaves `DRM_RADEON`/`FB_RADEON` as the baseline has them.
+  `nouveau` enables `DRM_NOUVEAU` and leaves `FB_NVIDIA`, the old fbdev driver, as the baseline has it.
   `nvidia` means a proprietary NVIDIA setup, so the script prunes Nouveau and the in-tree AMD/Intel stacks.
   `ast` and `mgag200` keep the Aspeed or Matrox G200 server BMC display driver and prune the desktop AMD/Intel/NVIDIA stacks.
 
 - `UEFI_SUPPORT=none|auto|on|off`
-  Keeps or prunes common EFI/UEFI kernel support.
+  Keeps or prunes common EFI/UEFI kernel support, with `EFI_VARS_PSTORE` when `PSTORE` is on.
 
 - `INITRD_SUPPORT=none|auto|on|off`
   Keeps or prunes `CONFIG_BLK_DEV_INITRD`.
@@ -696,7 +699,7 @@ These options change kernel build configuration and defaults. They do not create
   adding a native serial card or enabling a UART in firmware.
 
 - `IOMMU_SUPPORT=none|auto|on|off`
-  Keeps or prunes generic IOMMU support and selects `AMD_IOMMU` or `INTEL_IOMMU` from the resolved CPU vendor. `auto` keeps IOMMU support only when the host exposes `/sys/class/iommu` entries or an ACPI `DMAR`/`IVRS` table; a CPU or firmware without either (a Celeron without VT-d, for example) prunes it.
+  Keeps or prunes generic IOMMU support and selects `AMD_IOMMU` or `INTEL_IOMMU` from the resolved CPU vendor; when the vendor is unknown, as when the configuration is built on another architecture, both stay as they are. `auto` keeps IOMMU support only when the host exposes `/sys/class/iommu` entries or an ACPI `DMAR`/`IVRS` table; a CPU or firmware without either (a Celeron without VT-d, for example) prunes it.
 
 - `NUMA_SUPPORT=none|auto|on|off`
   Keeps or prunes `CONFIG_NUMA` based on currently visible NUMA nodes.
@@ -829,9 +832,10 @@ These options change kernel build configuration and defaults. They do not create
     `EDAC_IE31200`...) comes from `--platform-drivers=auto` when memory ECC
     evidence is available.
 
-  `firewalld` enables the nftables backend without requesting legacy-only NAT
-  tables on kernels exposing `NETFILTER_XTABLES_LEGACY` (6.17+). Existing legacy
-  settings are retained; `firehol` explicitly requests the legacy backend.
+  `firewalld` enables the nftables backend, with the filters for bridged traffic
+  when `BRIDGE` is on, without requesting legacy-only NAT tables on kernels
+  exposing `NETFILTER_XTABLES_LEGACY` (6.17+). Existing legacy settings are
+  retained; `firehol` explicitly requests the legacy backend.
   `docker` follows the same rule: on 6.17+ it requests what Docker's rules need
   through iptables-nft (`NFT_COMPAT`, the `addrtype` and `conntrack` matches,
   the `DNAT`/`MASQUERADE` targets) instead of the legacy nat table, so it no
@@ -1044,7 +1048,7 @@ Several parameters support `auto`. Current detection logic is intentionally simp
   Checks for devices under `/sys/class/dma`.
 
 - `IOMMU_SUPPORT=auto`
-  Checks `/sys/class/iommu/*`, then the ACPI `DMAR` (Intel VT-d) or `IVRS` (AMD-Vi) table under `/sys/firmware/acpi/tables`; without either it resolves to `off`. The vendor driver is still chosen from the CPU vendor.
+  Checks `/sys/class/iommu/*`, then the ACPI `DMAR` (Intel VT-d) or `IVRS` (AMD-Vi) table under `/sys/firmware/acpi/tables`; without either it resolves to `off`. The vendor driver is still chosen from the CPU vendor, when it is known.
 
 - `PLATFORM_DRIVERS=auto`
   Reads `/sys/bus/acpi/devices`, `/sys/firmware/dmi/entries`, `/sys/class/dmi/id/sys_vendor`, `/sys/bus/pci/devices/*/{vendor,device,class}` and `/proc/cpuinfo`, which every user can read. Only root can read the SMBIOS tables: without it, DRAM ECC is unknown unless EDAC is active, and an IPMI controller described only by SMBIOS type 38 is taken as a system interface instead of SSIF.
@@ -1276,7 +1280,7 @@ removed later:
 | `CRYPTO_GHASH`, `CRYPTO_GHASH_CLMUL_NI_INTEL` | 7.0 | none (moved to the crypto library) |
 | `ATALK`, `X86_RDC321X` | 7.1 | none (subsystems removed) |
 | `HYPERV_IOMMU` | 7.1 | built unconditionally with `HYPERV` |
-| `RANDOM_KMALLOC_CACHES` | 7.1 | `KMALLOC_PARTITION_CACHES` / `_RANDOM` / `_TYPED` |
+| `RANDOM_KMALLOC_CACHES` | 7.1 | `KMALLOC_PARTITION_CACHES` / `_RANDOM` / `_TYPED`; the old name only carries its value over |
 | `HAVE_PREEMPT_DYNAMIC` | 7.3 | `ARCH_HAS_PREEMPT_LAZY` gates `PREEMPT_DYNAMIC` from 7.4 |
 
 Symbols that only exist in newer trees are no-ops on older kernels: among others,

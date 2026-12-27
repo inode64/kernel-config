@@ -607,7 +607,7 @@ class ScriptTests(unittest.TestCase):
                 self.assert_symbol("WQ_POWER_EFFICIENT_DEFAULT", pm)
 
     def test_server_profile_skips_preemption_models_with_unmet_dependencies(self):
-        # Linux 7.4 gates PREEMPT_NONE on ARCH_NO_PREEMPT and drops voluntary
+        # Linux 7.0 gates PREEMPT_NONE on ARCH_NO_PREEMPT and drops voluntary
         # preemption where the lazy model exists. A migrated config still lists
         # the old symbols as "is not set".
         self.add_kconfig("""

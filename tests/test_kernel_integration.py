@@ -907,7 +907,7 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_values(PREEMPT_LAZY="y", PREEMPT_NONE="n", PREEMPT_VOLUNTARY="n", PREEMPT="n", PREEMPT_DYNAMIC="n")
 
     def test_real_unavailable_preemption_is_rejected_without_commit(self):
-        # Linux 7.2 and newer hide NONE and VOLUNTARY from lazy-capable targets such as x86; 6.18 still offers them.
+        # Linux 7.0 and newer hide NONE and VOLUNTARY from lazy-capable targets such as x86; 6.19 still offers them.
         if "depends on !ARCH_HAS_PREEMPT_LAZY" not in (self.source / "kernel/Kconfig.preempt").read_text():
             self.skipTest("this tree offers every model")
         result = self.run_script("--strict", "--preemption=voluntary")
