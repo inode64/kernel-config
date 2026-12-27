@@ -255,6 +255,11 @@ def lzo_frame_end(data, start):
         take(size)
 
 
+def padding_end(data, start):
+    match = re.compile(rb"[^\x00]").search(data, start)
+    return match.start() if match else len(data)
+
+
 def inspect_image(path):
     path = Path(path)
     if not path.is_file():
@@ -270,8 +275,7 @@ def inspect_image(path):
         if len(members) >= MAX_MEMBERS:
             raise Unknown("image member limit exceeded")
         if data[offset] == 0:
-            # \x00* matches at any offset, if only an empty run.
-            offset = re.compile(b"\x00*").match(data, offset).end()  # type: ignore[union-attr]
+            offset = padding_end(data, offset)
             continue
         start = offset
         head = data[offset : offset + 16]
@@ -327,10 +331,7 @@ def inspect_image(path):
             # A compressed member may contain several uncompressed CPIO archives.
             pos = 0
             while pos < len(output):
-                if output[pos] == 0:
-                    pos = re.compile(b"\x00*").match(output, pos).end()  # type: ignore[union-attr]
-                else:
-                    pos = scan_cpio(output, pos, names)
+                pos = padding_end(output, pos) if output[pos] == 0 else scan_cpio(output, pos, names)
             member["validation"] = "decompression and CPIO framing"
         if offset <= start:
             raise ValueError("invalid image boundary")
