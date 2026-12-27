@@ -1633,8 +1633,8 @@ class SourceResolver:
         PCI_VDEVICE(VENDOR, id), or sit outside the directories scanned above,
         so a missing table entry does not prove the kernel lacks a driver.
         Firmware and platform ids are searched as quoted strings and PCI or USB
-        ids as their 16-bit device or product number. When the search cannot
-        run, every id counts as mentioned.
+        ids as their 16-bit device or product number. When grep fails, every id
+        it searched counts as mentioned.
         """
         exact, folded = defaultdict(set), defaultdict(set)
         numbers = defaultdict(set)
