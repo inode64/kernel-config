@@ -160,6 +160,26 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_success(repeat)
         self.assertIn("No changes.", repeat.stdout)
 
+    def test_real_explicit_and_protected_choice_members_win_over_the_profile(self):
+        thp = "TRANSPARENT_HUGEPAGE"
+        current = {f"{thp}_ALWAYS": "n", f"{thp}_MADVISE": "y", "HZ_300": "n", "HZ_1000": "y"}
+        wanted = {f"{thp}_ALWAYS": "y", f"{thp}_MADVISE": "n", "HZ_300": "y", "HZ_1000": "n", "HZ": "300"}
+        self.prepare_baseline(EXPERT="y", **{thp: "y"}, **current)
+        baseline = self.config.read_bytes()
+        explicit = f"--enable-symbols=HZ_300,{thp}_ALWAYS"
+        for args in ((explicit,), (explicit, "--optimization-profile=server")):
+            with self.subTest(args=args):
+                self.config.write_bytes(baseline)
+                self.assert_success(self.run_script("--strict", *args))
+                self.assert_values(**wanted)
+        self.config.write_bytes(baseline)
+        self.assert_success(
+            self.run_script(
+                "--strict", "--optimization-profile=server", f"--protected-config-symbols=HZ_1000,{thp}_MADVISE"
+            )
+        )
+        self.assert_values(**current, HZ="1000")
+
     def test_real_memory_ecc_drivers_follow_dimm_evidence_and_keep_mce(self):
         host = self.use_native_host()
         (host / "proc/cpuinfo").write_text("vendor_id : AuthenticAMD\ncpu family : 25\nmodel : 97\n")

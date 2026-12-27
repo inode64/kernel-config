@@ -812,16 +812,13 @@ class Inspector:
         modules = settings.get("modules", [])
         modules = [modules] if isinstance(modules, str) else list(modules)
         config = result.get("config", "/etc/ugrd/config.toml")
-        reasons = {
-            "md": "ugrd 2.x's virtual-block autodetection is written for device-mapper nodes; a root "
+        reason = (
+            "ugrd 2.x's virtual-block autodetection is written for device-mapper nodes; a root "
             "mounted directly from /dev/mdN stops at 'No device mapper name found' and never reaches "
-            "the linux_raid_member check that would enable the module, so the initramfs ships "
-            "without mdadm",
-            "lvm": "ugrd only adds it through device-mapper autodetection of the root, which "
-            "this configuration turns off",
-            "crypt": "ugrd only adds it through device-mapper autodetection of the root, which "
-            "this configuration turns off",
-        }
+            "the check that would enable the module, so the initramfs ships without its tools"
+            if layers and layers[0]["type"] == "md"
+            else "ugrd only adds it through device-mapper autodetection of the root, which this configuration turns off"
+        )
         # On a device-mapper root, ugrd 2.x's _autodetect_dm follows the slaves
         # recursively and enables the module of every LVM2_member, linux_raid_member
         # and crypto_LUKS layer it meets (an LV on md gets ugrd.fs.lvm and
@@ -852,7 +849,7 @@ class Inspector:
                 result["issues"].append(
                     issue(
                         "incompatible",
-                        f"ugrd root coverage: {module} is not listed in modules of {config}; {reasons[layer['type']]}",
+                        f"ugrd root coverage: {module} is not listed in modules of {config}; {reason}",
                         root=True,
                     )
                 )
@@ -2663,7 +2660,7 @@ def blocks(path):
     menus = []
     conditions: list[str | None] = []
     last_menu = None
-    in_choice = False
+    choice = None
     in_help = False
     help_indent = -1
     continuation = ""
@@ -2702,7 +2699,7 @@ def blocks(path):
         elif keyword == "endmenu" and menus:
             menus.pop()
         elif keyword in ("choice", "endchoice"):
-            in_choice = keyword == "choice"
+            choice = start_line if keyword == "choice" else None
         elif keyword == "if":
             conditions.append(last_menu[1] if last_menu and last_menu[0] in re.findall(r"\w+", text) else None)
         elif keyword == "endif" and conditions:
@@ -2716,7 +2713,7 @@ def blocks(path):
                 "properties": [],
                 "help": [],
                 "context": [s for s in menus + conditions if s],
-                "in_choice": in_choice,
+                "choice": choice,
             }
         if current and text and not text.startswith("#"):
             current["properties"].append((start_line, text))
@@ -3154,6 +3151,8 @@ CPU_FREQ_GOVERNORS = (
     "CPU_FREQ_DEFAULT_GOV_CONSERVATIVE CPU_FREQ_DEFAULT_GOV_ONDEMAND CPU_FREQ_DEFAULT_GOV_PERFORMANCE "
     "CPU_FREQ_DEFAULT_GOV_POWERSAVE CPU_FREQ_DEFAULT_GOV_SCHEDUTIL CPU_FREQ_DEFAULT_GOV_USERSPACE"
 )
+PREEMPT_MODELS = "PREEMPT_NONE PREEMPT_VOLUNTARY PREEMPT PREEMPT_LAZY"
+TICK_MODES = "HZ_PERIODIC NO_HZ_IDLE NO_HZ_FULL"
 DEBUG_INFO_FORMATS = "DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT DEBUG_INFO_DWARF4 DEBUG_INFO_DWARF5"
 BRANCH_PROFILERS = "PROFILE_ANNOTATED_BRANCHES PROFILE_ALL_BRANCHES"
 APPLICATIONS = [
@@ -3221,7 +3220,7 @@ def default_tree():
 
 def parse_arguments(argv: list[str]) -> tuple[Options, set[str], Path, str]:
     options: dict[str, Any] = dict(DEFAULTS, ALL_OPTIMIZATIONS=False)
-    paths = {name: os.getenv(name) for name in ("KSRCDIR", "CONFIG_FILE")}
+    paths = {"KSRCDIR": "", "CONFIG_FILE": ""}
     supplied: set[str] = set()
     positional: list[str] = []
 
@@ -3237,9 +3236,9 @@ def parse_arguments(argv: list[str]) -> tuple[Options, set[str], Path, str]:
         options[name] = value
         supplied.add(name)
 
-    for name, default in options.items():
-        if name in os.environ:
-            assign(name, os.environ[name] or str(default))
+    for name in options:
+        if os.getenv(name):
+            assign(name, os.environ[name])
     args = iter(argv)
     for arg in args:
         if arg in ("-h", "--help"):
@@ -3276,8 +3275,8 @@ def parse_arguments(argv: list[str]) -> tuple[Options, set[str], Path, str]:
     if len(positional) > 2:
         raise ValueError("Too many positional arguments: " + " ".join(positional))
     positional += ["", ""]
-    tree = Path(paths["KSRCDIR"] or positional[0] or default_tree()).resolve()
-    config = paths["CONFIG_FILE"] or positional[1]
+    tree = Path(paths["KSRCDIR"] or positional[0] or os.getenv("KSRCDIR") or default_tree()).resolve()
+    config = paths["CONFIG_FILE"] or positional[1] or os.getenv("CONFIG_FILE", "")
     return Options(**options), supplied, tree, config
 
 
@@ -3768,7 +3767,8 @@ class KernelConfig:
         self.patterns = {name: rule for name, rule in PRUNE_PATTERNS.items() if getattr(options, "PRUNE_" + name)}
         self.vendor_symbols: defaultdict[str, set[str]] = defaultdict(set)
         self.defined: set[str] = set()
-        self.choice_members: set[str] = set()
+        # The members of its Kconfig choice, itself included, for each symbol in one.
+        self.choices: dict[str, set[str]] = {}
         self.requests: dict[str, str] = {}
         self.exact: set[str] = set()
         self.issues: list[str] = []
@@ -3792,11 +3792,13 @@ class KernelConfig:
                     )
                 )
                 continue
+            choices: defaultdict[int, set[str]] = defaultdict(set)
             for block in blocks(path):
                 sym = block["symbol"]
                 self.defined.add(sym)
-                if block["in_choice"]:
-                    self.choice_members.add(sym)
+                if block["choice"]:
+                    self.choices[sym] = choices[block["choice"]]
+                    self.choices[sym].add(sym)
                 if block["type"]:
                     self.types[sym] = block["type"]
                 for _, prop in block["properties"]:
@@ -4049,11 +4051,21 @@ class KernelConfig:
             self.request(s, "n")
         self.request(selected)
 
+    def protected_choice(self, names):
+        return any(s in self.protected and self.enabled(s) for s in names.split())
+
     def select(self, selected, names):
-        """Like choice(), for a profile: nothing happens when the tree lacks the selected symbol."""
-        if selected in self.defined and selected not in self.protected:
-            self.disable(without(names, selected))
-            self.enable(selected)
+        """Like choice(), for a profile: it gives way to the user's own choice and tells whether it applied."""
+        if (
+            selected not in self.defined
+            or selected in self.protected
+            or self.overrides.get(selected) == "n"
+            or self.protected_choice(names)
+        ):
+            return False
+        self.disable(without(names, selected))
+        self.enable(selected)
+        return True
 
     def forget(self, *prefixes):
         for sym in list(self.requests):
@@ -4078,8 +4090,8 @@ class KernelConfig:
         rt = mode == "rt"
         if rt and not self.require("PREEMPT_RT"):
             return
-        models = "PREEMPT_NONE PREEMPT_VOLUNTARY PREEMPT PREEMPT_LAZY"
-        if "PREEMPT_RT" in self.choice_members:
+        models = PREEMPT_MODELS
+        if "PREEMPT_RT" in self.choices:
             # Linux 6.12 offers it as one more model; since 6.13 it is an option next to the model.
             models += " PREEMPT_RT"
             if rt:
@@ -4093,10 +4105,7 @@ class KernelConfig:
             return
         if mode == "full":
             self.forget("TICK_CPU_ACCOUNTING", "VIRT_CPU_ACCOUNTING")
-        self.choice(
-            {"full": "NO_HZ_FULL", "idle": "NO_HZ_IDLE", "periodic": "HZ_PERIODIC"}[mode],
-            "HZ_PERIODIC NO_HZ_IDLE NO_HZ_FULL",
-        )
+        self.choice({"full": "NO_HZ_FULL", "idle": "NO_HZ_IDLE", "periodic": "HZ_PERIODIC"}[mode], TICK_MODES)
         if mode != "full" and not self.enabled("RCU_EXPERT"):
             self.forget("RCU_NOCB_CPU")
 
@@ -4109,7 +4118,7 @@ class KernelConfig:
                 "HAVE_VIRT_CPU_ACCOUNTING_GEN",
             )
         )
-        if "NO_HZ_IDLE" in self.defined:
+        if "NO_HZ_IDLE" in self.defined and not self.protected_choice(TICK_MODES):
             self.tick("full" if full else "idle")
         model = "keep"
         if profile == "server":
@@ -4146,7 +4155,8 @@ class KernelConfig:
                 or self.enabled("ARCH_HAS_PREEMPT_LAZY")
             ):
                 self.enable("PREEMPT_DYNAMIC")
-        self.preemption(model)
+        if not self.protected_choice(f"{PREEMPT_MODELS} PREEMPT_RT"):
+            self.preemption(model)
 
     def balancing(self, mode):
         if mode == "keep" or not self.require("NUMA_BALANCING"):
@@ -4330,7 +4340,11 @@ class KernelConfig:
                 self.issues.append(f"CONFIG_{sym}=m requires CONFIG_MODULES=y")
                 continue
             restored |= value != "n" and self.value(sym) == "n"
-            self.request(sym, value)
+            if value == "y" and sym in self.choices:
+                # With two members on, olddefconfig keeps the last one of the file, whichever was requested.
+                self.choice(sym, " ".join(sorted(self.choices[sym] - self.overrides.keys())))
+            else:
+                self.request(sym, value)
         if restored:
             self.refresh()
             self.reassert(self.overrides)
@@ -4551,20 +4565,12 @@ class KernelConfig:
                 ),
             )
 
-        def protected_choice(names):
-            return any(s in self.protected and self.enabled(s) for s in names.split())
-
-        if (
-            (o.PRUNE_DEBUG_TRACE or o.PRUNE_COVERAGE)
-            and self.enabled("DEBUG_KERNEL")
-            and not protected_choice(DEBUG_INFO_FORMATS)
-        ):
+        if (o.PRUNE_DEBUG_TRACE or o.PRUNE_COVERAGE) and self.enabled("DEBUG_KERNEL"):
             self.select("DEBUG_INFO_NONE", DEBUG_INFO_FORMATS)
         if (
             (o.PRUNE_COVERAGE or o.PRUNE_OBSERVABILITY or o.PRUNE_DEBUG_TRACE)
             and self.enabled("FTRACE")
             and self.overrides.get("FTRACE") != "n"
-            and not protected_choice(BRANCH_PROFILERS)
         ):
             self.select("BRANCH_PROFILE_NONE", BRANCH_PROFILERS)
         if o.PRUNE_RUNTIME_VERIFICATION or o.PRUNE_OBSERVABILITY or o.PRUNE_DEBUG_TRACE:
@@ -4579,9 +4585,9 @@ class KernelConfig:
                     "RANDOM_KMALLOC_CACHES SHUFFLE_PAGE_ALLOCATOR SLAB_FREELIST_HARDENED SLAB_FREELIST_RANDOM"
                 ),
             )
-            if not protected_choice("INIT_STACK_ALL_ZERO INIT_STACK_ALL_PATTERN"):
+            if not self.protected_choice("INIT_STACK_ALL_ZERO INIT_STACK_ALL_PATTERN"):
                 self.enable("INIT_STACK_NONE")
-            if not protected_choice("RANDSTRUCT_FULL RANDSTRUCT_PERFORMANCE"):
+            if not self.protected_choice("RANDSTRUCT_FULL RANDSTRUCT_PERFORMANCE"):
                 self.enable("RANDSTRUCT_NONE")
 
     def prefer(self, sym):
@@ -4625,7 +4631,10 @@ class KernelConfig:
 
     def timer(self, hz, profile):
         choices = [s for s in self.values if re.match("HZ_[0-9]", s)]
-        if hz == "auto":
+        if any(self.overrides.get(s) == "y" for s in choices):
+            return  # The explicit lists apply later, and Kconfig derives HZ from the member.
+        explicit = hz != "auto"
+        if not explicit:
             if not choices or profile == "none":
                 return
             order = ("100", "250", "300", "1000")
@@ -4637,7 +4646,10 @@ class KernelConfig:
                 return
         selected = "HZ_" + hz
         if selected in self.defined:
-            self.select(selected, " ".join(choices))
+            if explicit:
+                self.choice(selected, " ".join(choices))
+            elif not self.select(selected, " ".join(choices)):
+                return
         elif choices or "HZ" not in self.defined:
             self.issues.append(f"TIMER_HZ={hz} is unavailable in this kernel configuration")
             return
@@ -4666,13 +4678,11 @@ class KernelConfig:
         self.fast_defaults()
         self.scheduler(name)
         suffix = "SCHEDUTIL" if name == "desktop" else "PERFORMANCE"
-        governor = f"CPU_FREQ_DEFAULT_GOV_{suffix} CPU_FREQ_GOV_{suffix}"
-        other_governors = without(CPU_FREQ_GOVERNORS, f"CPU_FREQ_DEFAULT_GOV_{suffix}")
+        governor = f"CPU_FREQ_GOV_{suffix}"
+        self.select(f"CPU_FREQ_DEFAULT_GOV_{suffix}", CPU_FREQ_GOVERNORS)
         if name == "realtime":
             self.forget("ZSWAP")
-            self.disable(
-                f"{other_governors} KSM PSI PSI_DEFAULT_DISABLED SCHED_AUTOGROUP WQ_POWER_EFFICIENT_DEFAULT ZSWAP"
-            )
+            self.disable("KSM PSI PSI_DEFAULT_DISABLED SCHED_AUTOGROUP WQ_POWER_EFFICIENT_DEFAULT ZSWAP")
             self.enable(f"{governor} BLK_WBT BLK_WBT_MQ CGROUP_SCHED FAIR_GROUP_SCHED HIGH_RES_TIMERS")
             if self.overrides.get("SLUB_CPU_PARTIAL") != "y":
                 self.disable("SLUB_CPU_PARTIAL")
@@ -4685,9 +4695,7 @@ class KernelConfig:
             parents += " ZSWAP"
             zswap = " ZSWAP ZSWAP_DEFAULT_ON"
         if name == "server":
-            self.disable(
-                f"{other_governors} NO_PAGE_MAPCOUNT RT_GROUP_SCHED SCHED_AUTOGROUP WQ_POWER_EFFICIENT_DEFAULT"
-            )
+            self.disable("NO_PAGE_MAPCOUNT RT_GROUP_SCHED SCHED_AUTOGROUP WQ_POWER_EFFICIENT_DEFAULT")
             extra = "MQ_IOSCHED_DEADLINE MQ_IOSCHED_KYBER"
             basic = False
             if "NET" not in self.defined or self.enabled("NET"):
@@ -4704,7 +4712,7 @@ class KernelConfig:
             if basic:
                 self.disable("TCP_CONG_BIC TCP_CONG_WESTWOOD TCP_CONG_HTCP")
         else:
-            self.disable(f"{other_governors} PREEMPT_RT")
+            self.disable("PREEMPT_RT")
             self.parents(parents)
             self.if_unset("BFQ_GROUP_IOSCHED IOSCHED_BFQ MQ_IOSCHED_DEADLINE")
             self.enable(
@@ -6101,9 +6109,13 @@ class KernelConfig:
             print(f"    (target kernelrelease does not match running kernel {release}; skipping)")
             return
         module_map = self.build_module_map()
-        initial = loaded_modules()
+        try:
+            initial = loaded_modules()
+        except (ValueError, subprocess.CalledProcessError):
+            print("    (could not read the loaded modules; skipping)")
+            return
         for sym, modules in module_map.items():
-            if self.value(sym) != "m" or len(modules) != 1 or sym in self.protected:
+            if self.value(sym) != "m" or len(modules) != 1 or sym in self.protected or sym in self.overrides:
                 continue
             module = next(iter(modules)).replace("-", "_")
             if module in initial or not re.fullmatch(r"[a-zA-Z0-9_]+", module):
@@ -6119,7 +6131,7 @@ def loaded_modules():
     result = subprocess.run(["lsmod"], text=True, capture_output=True, check=True)
     lines = result.stdout.splitlines()
     if not lines or not lines[0].startswith("Module"):
-        raise ValueError("Could not read the loaded module set; skipping probes")
+        raise ValueError("Could not read the loaded module set")
     return [line.split()[0].replace("-", "_") for line in lines[1:] if line.strip()]
 
 

@@ -1203,6 +1203,76 @@ class ScriptTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.config.read_bytes(), before)
 
+    def add_choice(self, *members):
+        kconfig = self.tree / "Kconfig"
+        kconfig.write_text(kconfig.read_text() + '\nchoice\n\tprompt "One of them"\n')
+        self.add_symbols(*members)
+        kconfig.write_text(kconfig.read_text() + "\nendchoice\n")
+
+    def test_explicit_choice_member_replaces_the_current_one(self):
+        # With two members on, olddefconfig keeps the last one of the file, whichever was requested.
+        self.add_choice("HZ_100", "HZ_300", "HZ_1000")
+        self.add_symbols("HZ", kind="int")
+        for args in ((), ("--optimization-profile=server",), ("--timer-hz=100",)):
+            with self.subTest(args=args):
+                self.set_baseline_symbols(HZ_100="n", HZ_300="n", HZ_1000="y", HZ="1000")
+                self.assert_success(self.run_script("--strict", "--enable-symbols=HZ_300", *args))
+                self.assert_symbol("HZ_300", "y")
+                self.assert_symbol("HZ_100", "n")
+                self.assert_symbol("HZ_1000", "n")
+                # Kconfig derives it from the member.
+                self.assertIn("CONFIG_HZ=1000\n", self.config.read_text())
+        result = self.run_script("--strict", "--enable-symbols=HZ_300", "--protected-config-symbols=HZ_1000")
+        self.assert_success(result)
+        self.set_baseline_symbols(HZ_300="n", HZ_1000="y")
+        result = self.run_script("--strict", "--enable-symbols=HZ_300", "--protected-config-symbols=HZ_1000")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("choice CONFIG_HZ_300 conflicts with protected CONFIG_HZ_1000", result.stderr)
+
+    def test_profile_gives_way_to_protected_choice_members(self):
+        thp = [f"TRANSPARENT_HUGEPAGE_{mode}" for mode in ("ALWAYS", "MADVISE", "NEVER")]
+        governors = [f"CPU_FREQ_DEFAULT_GOV_{name}" for name in ("PERFORMANCE", "SCHEDUTIL")]
+        groups = {
+            "HZ_1000": ["HZ_100", "HZ_300", "HZ_1000"],
+            "PREEMPT_VOLUNTARY": ["PREEMPT_NONE", "PREEMPT_VOLUNTARY", "PREEMPT"],
+            "HZ_PERIODIC": ["HZ_PERIODIC", "NO_HZ_IDLE", "NO_HZ_FULL"],
+            "TRANSPARENT_HUGEPAGE_ALWAYS": thp,
+            "CPU_FREQ_DEFAULT_GOV_SCHEDUTIL": governors,
+        }
+        for group in groups.values():
+            self.add_choice(*group)
+        self.add_symbols("TRANSPARENT_HUGEPAGE")
+        self.add_symbols("HZ", kind="int")
+        for args in ((), ("--protected-config-symbols=" + ",".join(groups),)):
+            with self.subTest(args=args):
+                self.set_baseline_symbols(
+                    TRANSPARENT_HUGEPAGE="y",
+                    HZ="1000",
+                    **{sym: "y" if sym in groups else "n" for group in groups.values() for sym in group},
+                )
+                self.assert_success(self.run_script("--strict", "--optimization-profile=server", *args))
+                for kept, group in groups.items():
+                    for sym in group:
+                        if args:
+                            self.assert_symbol(sym, "y" if sym == kept else "n")
+                    self.assertEqual(sum(f"CONFIG_{sym}=y\n" in self.config.read_text() for sym in group), 1, group)
+        result = self.run_script("--strict", "--timer-hz=300", "--protected-config-symbols=HZ_1000")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("choice CONFIG_HZ_300 conflicts with protected CONFIG_HZ_1000", result.stderr)
+
+    def test_profile_does_not_select_a_choice_member_disabled_explicitly(self):
+        modes = [f"TRANSPARENT_HUGEPAGE_{mode}" for mode in ("ALWAYS", "MADVISE", "NEVER")]
+        self.add_choice(*modes)
+        self.add_symbols("TRANSPARENT_HUGEPAGE")
+        self.set_baseline_symbols(TRANSPARENT_HUGEPAGE="y", **dict(zip(modes, "yyn", strict=True)))
+        self.assert_success(
+            self.run_script(
+                "--strict", "--optimization-profile=server", "--disable-symbols=TRANSPARENT_HUGEPAGE_MADVISE"
+            )
+        )
+        self.assert_symbol("TRANSPARENT_HUGEPAGE_ALWAYS", "y")
+        self.assert_symbol("TRANSPARENT_HUGEPAGE_MADVISE", "n")
+
     def test_pruning_skips_hidden_capabilities_integers_and_guarded_prompts(self):
         with (self.tree / "Kconfig").open("a") as stream:
             stream.write("""
@@ -3259,6 +3329,29 @@ config HID_LED
         self.assert_success(result)
         self.assertIn("# CONFIG_SCHED_CACHE is not set", self.config.read_text())
 
+    def test_empty_environment_variable_is_not_an_explicit_choice(self):
+        self.add_symbols("X86", "EFI", "EFI_STUB", "EFIVAR_FS")
+        env = self.make_host_root(cpuinfo="processor : 0\nflags : fpu sse\n", efi=True)
+        for extra in ({}, {"UEFI_SUPPORT": ""}):
+            with self.subTest(extra=extra):
+                self.set_baseline_symbols(X86="y", EFI="n")
+                self.assert_success(self.run_script("--native-arch", env=env | extra))
+                self.assert_symbol("EFI", "y")
+
+    def test_positional_paths_override_the_environment(self):
+        other = self.root / "other"
+        shutil.copytree(self.tree, other)
+        other_config = other / "custom.config"
+        other_config.write_text(self.baseline)
+        env = {"KSRCDIR": str(self.tree), "CONFIG_FILE": ".config"}
+        self.assert_success(self.run_script("custom.config", "--sched-cache=on", source=other, env=env))
+        self.assert_untouched()
+        self.assertEqual((other / ".config").read_text(), self.baseline)
+        self.assertIn("CONFIG_SCHED_CACHE=y\n", other_config.read_text())
+        flags = (f"--kernel-srcdir={self.tree}", "--config-file=.config")
+        self.assert_success(self.run_script("custom.config", *flags, "--sched-cache=on", source=other))
+        self.assertIn("CONFIG_SCHED_CACHE=y\n", self.config.read_text())
+
     def test_permissions_and_backup_are_preserved(self):
         self.config.chmod(0o640)
         self.assert_success(self.run_script("--sched-cache=on"))
@@ -5028,6 +5121,44 @@ class SaveTests(unittest.TestCase):
 class ModuleRestorationTests(unittest.TestCase):
     def setUp(self):
         self.probe = kernel_config.probe_module
+
+    def probe_modules(self, lsmod, **requested):
+        """The symbols that a run whose probes all fail turns off."""
+        config = object.__new__(kernel_config.KernelConfig)
+        config.tree, config.work = Path("/linux"), Path("/linux/config")
+        config.values = {"DRIVER_A": "m", "DRIVER_B": "m"}
+        config.module_map = {"DRIVER_A": {"driver_a"}, "DRIVER_B": {"driver_b"}}
+        config.protected, config.overrides = set(), requested
+        results = {"make": subprocess.CompletedProcess([], 0, kernel_config.platform.release()), "lsmod": lsmod}
+
+        def command(args, check=False, **kwargs):
+            result = results.get(args[0], subprocess.CompletedProcess(args, int(args[0] == "modprobe")))
+            if check:
+                result.check_returncode()
+            return result
+
+        with (
+            patch("subprocess.run", side_effect=command),
+            patch("shutil.which", return_value="/bin/true"),
+            patch("os.geteuid", return_value=0),
+            patch.object(config, "disable") as disable,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            config.probe_modules()
+        return [call.args[0] for call in disable.call_args_list], output.getvalue()
+
+    def test_failed_probe_keeps_an_explicitly_requested_module(self):
+        lsmod = subprocess.CompletedProcess([], 0, "Module Size Used by\n")
+        self.assertEqual(self.probe_modules(lsmod)[0], ["DRIVER_A", "DRIVER_B"])
+        self.assertEqual(self.probe_modules(lsmod, DRIVER_A="m")[0], ["DRIVER_B"])
+
+    def test_unreadable_module_list_skips_the_probes(self):
+        # lsmod exits 1 when the running kernel has no /proc/modules.
+        for lsmod in (subprocess.CompletedProcess([], 1, ""), subprocess.CompletedProcess([], 0, "")):
+            with self.subTest(lsmod=lsmod):
+                disabled, output = self.probe_modules(lsmod)
+                self.assertEqual(disabled, [])
+                self.assertIn("could not read the loaded modules; skipping", output)
 
     def test_failed_module_listing_does_not_unload_anything(self):
         with (

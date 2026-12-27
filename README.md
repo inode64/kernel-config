@@ -91,8 +91,8 @@ Supported input styles:
 
 Precedence:
 
-1. Environment variables set defaults.
-2. CLI flags override environment variables.
+1. Environment variables set defaults; an empty one counts as unset.
+2. CLI flags and positional paths override environment variables.
 3. Trailing `VAR=VALUE` arguments also override earlier defaults.
 
 Boolean flags are off unless enabled explicitly with `--foo`. For `VAR=VALUE` and `--foo=value`, accepted boolean values are `true/false`, `yes/no`, `on/off`, `enable/disable`, and `1/0`.
@@ -101,7 +101,7 @@ Boolean flags are off unless enabled explicitly with `--foo`. For `VAR=VALUE` an
 
 `--dry-run` is a boolean flag. When enabled, the script ends with the list of `.config` symbols that would change and leaves the real file untouched.
 
-`PROTECTED_CONFIG_SYMBOLS` accepts a comma-separated list of symbols that the script must not modify. Symbols may be passed as `FOO` or `CONFIG_FOO`.
+`PROTECTED_CONFIG_SYMBOLS` accepts a comma-separated list of symbols that the script must not modify. Symbols may be passed as `FOO` or `CONFIG_FOO`. Protecting the enabled member of a Kconfig choice, such as `HZ_1000`, keeps an optimization profile from selecting another one.
 
 ## Main Parameters
 
@@ -594,7 +594,7 @@ The `nfs-server` application profile no longer enables `NFSD_FLEXFILELAYOUT`, wh
 
 Lists are comma-separated and default to `none`. Names are case-sensitive, with an optional `CONFIG_` prefix. For example, `SND_SOC_AMD_ACP3x` contains a lowercase `x`; it is distinct from `SND_SOC_AMD_ACP3X`. The same case preservation applies to protected symbols, discovery, module mappings, validation, and dry-run output.
 
-These lists apply after profiles and other tuning controls. Enabling a parent that a profile pruned restores only the parent: its children that were already requested off stay off (`--enable-symbols=DEBUG_FS` under `--all-optimizations` keeps `BLK_DEBUG_FS=n`). Conflicting requests for the same symbol are rejected. Protected symbols remain protected, and `--strict` rejects requests that Kconfig cannot retain. When a request does not survive `olddefconfig`, the diagnostic lists the `depends on` terms that evaluate to `n` in the final configuration, for example `Unmet request: CONFIG_EDAC requested=y final=n (check Kconfig dependencies/choices; depends on HAS_IOMEM && EDAC_SUPPORT && RAS; unmet: RAS=n)`; a reverted disable request names its active selectors instead. The hint evaluates symbol terms, `!`, `&&`, `||` and parentheses; comparisons and conditions inherited from `if`/`menu` blocks are not evaluated. Non-toggle options cannot be changed through these lists. The options configure a future kernel build; they do not unload, blacklist, install, or delete modules from the running system.
+These lists apply after profiles and other tuning controls. Enabling a parent that a profile pruned restores only the parent: its children that were already requested off stay off (`--enable-symbols=DEBUG_FS` under `--all-optimizations` keeps `BLK_DEBUG_FS=n`). Enabling a member of a Kconfig choice turns the other members off: `--enable-symbols=HZ_300` replaces `HZ_1000`, or the frequency that a profile selects. Conflicting requests for the same symbol are rejected. Protected symbols remain protected, and `--strict` rejects requests that Kconfig cannot retain. When a request does not survive `olddefconfig`, the diagnostic lists the `depends on` terms that evaluate to `n` in the final configuration, for example `Unmet request: CONFIG_EDAC requested=y final=n (check Kconfig dependencies/choices; depends on HAS_IOMEM && EDAC_SUPPORT && RAS; unmet: RAS=n)`; a reverted disable request names its active selectors instead. The hint evaluates symbol terms, `!`, `&&`, `||` and parentheses; comparisons and conditions inherited from `if`/`menu` blocks are not evaluated. Non-toggle options cannot be changed through these lists. The options configure a future kernel build; they do not unload, blacklist, install, or delete modules from the running system.
 
 ```bash
 # Preview an audited removal while retaining the required audio drivers.
@@ -1235,7 +1235,7 @@ creating a backup or replacing the original config, including normal runs.
 A symbol the script disabled that disappears from the config after `make olddefconfig`
 (because its dependency was also disabled) counts as satisfied, not as a mismatch.
 
-If `PRUNE_UNUSED_MODULES` is enabled, the script temporarily probes unloaded modules and then restores the loaded-module set back to its initial state before continuing.
+If `PRUNE_UNUSED_MODULES` is enabled, the script temporarily probes unloaded modules and then restores the loaded-module set back to its initial state before continuing. Protected symbols and those of the explicit lists are not probed.
 Restoration is attempted even if loading a module fails. If restoration fails, the script aborts without saving the configuration and attempts restoration again during cleanup. `--dry-run` skips active probes entirely.
 
 Recommended review flow:
