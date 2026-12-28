@@ -932,6 +932,7 @@ the pruning had already removed SysRq or an older server profile had turned
 the offload on, converges to the same result. A trailing `--enable-symbols` or
 `--disable-symbols` replaces these lists; repeat their entries when passing
 your own. The profile still turns the offload off if that entry is dropped.
+    It also enables `PCIEASPM` when that option can be turned on and selects `PCIEASPM_PERFORMANCE`, so L0s and L1 stay off even if the firmware enabled them. `desktop` and `realtime` leave the ASPM policy untouched. An explicit disable or a protected member of the choice wins.
 
 ```bash
 ./profiles/server-kvm-host.py /usr/src/linux

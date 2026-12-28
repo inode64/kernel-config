@@ -2894,6 +2894,45 @@ config HID_LED
         self.assert_success(self.run_script("--strict", "--host-type=qemu", "--iommu-support=off"))
         self.assert_symbol("X86_X2APIC", "y")
 
+    def test_server_profile_selects_the_aspm_performance_policy(self):
+        self.add_kconfig("""
+            config PCI
+            \tbool "PCI support"
+            config PCIEASPM
+            \tbool "PCI Express ASPM control"
+            \tdepends on PCI
+            choice
+            \tprompt "Default ASPM policy"
+            \tdepends on PCIEASPM
+            config PCIEASPM_DEFAULT
+            \tbool "BIOS default"
+            config PCIEASPM_POWERSAVE
+            \tbool "Powersave"
+            config PCIEASPM_POWER_SUPERSAVE
+            \tbool "Power Supersave"
+            config PCIEASPM_PERFORMANCE
+            \tbool "Performance"
+            endchoice
+        """)
+        self.set_baseline_symbols(PCI="y", PCIEASPM="n", PCIEASPM_DEFAULT="y")
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
+        self.assert_symbol("PCIEASPM", "y")
+        self.assert_symbol("PCIEASPM_PERFORMANCE", "y")
+        self.assert_symbol("PCIEASPM_DEFAULT", "n")
+        self.config.write_text(self.baseline)
+        self.assert_success(self.run_script("--strict", "--optimization-profile=desktop"))
+        self.assert_symbol("PCIEASPM", "n")
+        self.assert_symbol("PCIEASPM_DEFAULT", "y")
+        self.config.write_text(self.baseline)
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server", "--disable-symbols=PCIEASPM"))
+        self.assert_symbol("PCIEASPM", "n")
+        self.assert_symbol("PCIEASPM_DEFAULT", "y")
+        self.config.write_text(self.baseline)
+        self.set_baseline_symbols(PCI="n", PCIEASPM="n", PCIEASPM_DEFAULT="y")
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
+        self.assert_symbol("PCIEASPM", "n")
+        self.assert_symbol("PCI", "n")
+
     def test_iommu_domain_applies_only_while_support_stays_on(self):
         members = ("IOMMU_DEFAULT_DMA_STRICT", "IOMMU_DEFAULT_DMA_LAZY", "IOMMU_DEFAULT_PASSTHROUGH")
         self.add_symbols("IOMMU_SUPPORT", "X86")

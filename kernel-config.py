@@ -4844,6 +4844,28 @@ class KernelConfig:
         if not self.refused(sym) and self.available(sym):
             self.enable(sym)
 
+    def aspm(self):
+        """Server profile: OS control of PCIe ASPM, with the performance policy.
+
+        L0s and L1 add latency on NVMe and fast NICs. The policy applies only
+        while PCIEASPM is on. A baseline that turned it off gets it back when
+        the option can be enabled. An explicit disable or a protected choice wins.
+        """
+        selected = "PCIEASPM_PERFORMANCE"
+        if (
+            selected not in self.defined
+            or self.refused("PCIEASPM")
+            or self.refused(selected)
+            or self.protected_choice(selected)
+        ):
+            return
+        if not self.enabled("PCIEASPM"):
+            if not self.available("PCIEASPM"):
+                return
+            self.enable("PCIEASPM")
+        if self.available(selected):
+            self.select(selected)
+
     def x2apic(self):
         if not self.enabled("HYPERVISOR_GUEST") and (
             ("IOMMU_SUPPORT" in self.defined and not self.enabled("IOMMU_SUPPORT")) or not self.available("IRQ_REMAP")
@@ -4986,6 +5008,7 @@ class KernelConfig:
         if not self.enabled("NO_HZ_FULL"):
             self.select("TICK_CPU_ACCOUNTING")
         if name == "server":
+            self.aspm()
             if self.value("FW_LOADER") != "n":
                 self.enable("FW_LOADER_COMPRESS FW_LOADER_COMPRESS_XZ FW_LOADER_COMPRESS_ZSTD")
             if self.enabled("ARCH_SUPPORTS_MEMORY_FAILURE"):
