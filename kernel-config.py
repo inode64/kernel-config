@@ -3446,6 +3446,32 @@ def meet(left, right, operator):
     return left if rank[left] <= rank[right] else right
 
 
+def combine(operator, parts):
+    """Join tristate values. 'n' wins an AND and 'y' wins an OR, even beside an unknown term."""
+    if operator == "&&" and any(part == "n" for part in parts):
+        return "n"
+    if operator == "||" and any(part == "y" for part in parts):
+        return "y"
+    if any(part is None for part in parts):
+        return None
+    result = parts[0]
+    for part in parts[1:]:
+        result = meet(result, part, operator)
+    return result
+
+
+def conditional_value(left, cond):
+    """Value of 'EXPR if COND', which is EXPR || !COND. None means the side is unknown."""
+    if cond == "n" or left == "y":
+        return "y"
+    if cond == "y":
+        return left
+    if cond == "m" and left in ("n", "m"):
+        # !m is m, so the dependency stays at module level.
+        return "m"
+    return None
+
+
 def split_conditional(expr):
     """Split 'EXPR if COND' at the top-level if. None when there is none."""
     depth = 0
@@ -3471,31 +3497,24 @@ def expr_value(expr, values, depth=0):
     if depth > 12:
         return None
     expr = expr.strip()
-    if not expr or any(token in expr for token in ("=", "<", ">", "$", '"', "'")):
+    if not expr:
         return None
     conditional = split_conditional(expr)
     if conditional:
         left, cond = conditional
-        left_value = expr_value(left, values, depth + 1)
-        cond_value = expr_value(cond, values, depth + 1)
-        if left_value is None or cond_value is None:
-            return None
-        return meet(left_value, negate(cond_value), "||")
+        return conditional_value(expr_value(left, values, depth + 1), expr_value(cond, values, depth + 1))
     for operator in ("||", "&&"):
         terms = list(split_expression(expr, operator))
         if len(terms) > 1:
-            result = None
-            for term in terms:
-                value = expr_value(term, values, depth + 1)
-                if value is None:
-                    return None
-                result = value if result is None else meet(result, value, operator)
-            return result
+            return combine(operator, [expr_value(term, values, depth + 1) for term in terms])
     if wrapped(expr):
         return expr_value(expr[1:-1], values, depth + 1)
     if expr.startswith("!"):
         value = expr_value(expr[1:], values, depth + 1)
         return None if value is None else negate(value)
+    # A comparison or a macro is one leaf. Split it off above so a sibling term can still be decided.
+    if any(token in expr for token in ("=", "<", ">", "$", '"', "'")):
+        return None
     if expr in ("y", "m", "n"):
         return expr
     if re.fullmatch(r"\w+", expr):

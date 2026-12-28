@@ -175,6 +175,10 @@ class SourceTreeTests(unittest.TestCase):
         self.assertEqual(kernel_config.unmet_terms("(A && B) if (C || D)", {}), [])
         # A comparison is not decided here.
         self.assertEqual(kernel_config.unmet_terms("A if BAR = y", {"A": "n", "BAR": "y"}), [])
+        # The comparison stays unknown, but a sibling that is off still fails the dependency.
+        self.assertEqual(kernel_config.unmet_terms("FOO=y && BAR", {"BAR": "n"}), ["BAR=n"])
+        self.assertEqual(kernel_config.unmet_terms("FOO=y && BAR", {"BAR": "y"}), [])
+        self.assertEqual(kernel_config.unmet_terms("(A || B) && !C", {"C": "y"}), ["A=n", "B=n", "C=y"])
 
     def test_a_module_meets_a_dependency_and_its_negation(self):
         for value, met, negated in (("y", [], ["SYM=y"]), ("m", [], []), ("n", ["SYM=n"], [])):
