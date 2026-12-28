@@ -2265,10 +2265,9 @@ config HID_LED
             config DEBUG_FS
             \tbool "Debug Filesystem"
         """)
-        self.set_baseline_symbols(NOTIFIER_ERROR_INJECTION="m", TRACING="y", DEBUG_FS="y")
-        result = self.run_script("--strict", "--prune-observability")
-        self.assert_success(result)
-        self.assertNotIn("Retaining CONFIG_DEBUG_FS", result.stdout)
+        self.set_baseline_symbols(NOTIFIER_ERROR_INJECTION="y", TRACING="y", DEBUG_FS="y")
+        env = {"DEFAULT_ON": "NOTIFIER_ERROR_INJECTION:TRACING"}
+        self.assert_success(self.run_script("--strict", "--prune-observability", env=env))
         self.assert_symbol("DEBUG_FS", "n")
 
     def test_debug_trace_pruning_does_not_open_debugfs(self):

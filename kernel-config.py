@@ -3824,6 +3824,7 @@ class KernelConfig:
         # The members of its Kconfig choice, itself included, for each symbol in one.
         self.choices: dict[str, set[str]] = {}
         self.requests: dict[str, str] = {}
+        self.kept: set[str] = set()
         self.exact: set[str] = set()
         self.issues: list[str] = []
         self.overrides: dict[str, str] = {}
@@ -4029,8 +4030,8 @@ class KernelConfig:
     def enabled(self, sym):
         return self.value(sym) == "y"
 
-    def available(self, sym, values=None):
-        return sym in self.defined and not any(unmet_terms(expr, values or self.values) for expr in self.depends[sym])
+    def available(self, sym):
+        return sym in self.defined and not any(unmet_terms(expr, self.values) for expr in self.depends[sym])
 
     def set_value(self, sym, value, *, explicit=False):
         """Preserve existing modules for profile requests. Explicit requests require an exact match."""
@@ -4477,12 +4478,12 @@ class KernelConfig:
         planned = set(targets) - self.protected
         # Keeping an enabled selector can in turn keep the symbols it selects.
         while True:
-            values = self.values | dict.fromkeys(planned, "n")
             retained = set()
             for sym in sorted(planned):
                 for selector in self.selectors[sym]:
-                    if selector not in planned and self.value(selector) != "n" and self.available(selector, values):
-                        print(f"Retaining CONFIG_{sym}: selected by enabled CONFIG_{selector}")
+                    if selector not in planned and self.value(selector) != "n":
+                        if sym not in self.kept:
+                            print(f"Retaining CONFIG_{sym}: selected by enabled CONFIG_{selector}")
                         retained.add(sym)
                         break
             if not retained:
@@ -4491,7 +4492,22 @@ class KernelConfig:
 
     def drop(self, names):
         """Turn off the symbols of a pruning list, except those that an enabled feature selects."""
-        self.disable(" ".join(self.unselected(names.split())))
+        targets = set(names.split())
+        free = self.unselected(targets)
+        self.kept |= targets - free - self.protected
+        self.disable(" ".join(free))
+
+    def release(self):
+        """Turn off what a prune kept for a feature that has gone away since."""
+        while self.kept:
+            # Only Kconfig knows which selectors left with the options they depend on.
+            self.refresh()
+            free = self.unselected(self.kept)
+            self.kept -= free
+            free = {s for s in free - self.requests.keys() if self.value(s) != "n"}
+            if not free:
+                return
+            self.disable(" ".join(free))
 
     def prune(self, group, fixed):
         targets, inverse = set(), set()
@@ -4507,7 +4523,7 @@ class KernelConfig:
                     inverse.add(sym)
             else:
                 targets.add(sym)
-        self.disable(" ".join(self.unselected(targets)))
+        self.drop(" ".join(targets))
         self.enable(" ".join(inverse))
 
     def migrate_legacy(self):
@@ -5782,6 +5798,7 @@ class KernelConfig:
         ):
             if flag:
                 self.drop(names)
+        self.release()
         if o.applications:
             self.applications(o.applications)
         self.explicit_controls()

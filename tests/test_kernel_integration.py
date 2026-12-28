@@ -1608,6 +1608,14 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_success(self.run_script("--strict", "--iommu-support=off"))
         self.assert_values(IOMMU_SUPPORT="n", MLX5_VFIO_PCI="m", IOMMUFD_DRIVER="y")
 
+    def test_real_prunes_release_what_a_removed_debugger_selected(self):
+        """KGDB_HONOUR_BLOCKLIST selects KPROBES from a block that depends on KGDB."""
+        self.prepare_baseline(DEBUG_KERNEL="y", KGDB="y", KGDB_HONOUR_BLOCKLIST="y", FTRACE="n", KPROBES="y")
+        for options, value in ((["--prune-bpf"], "y"), (["--prune-bpf", "--prune-selftest"], "n")):
+            with self.subTest(options=options):
+                self.assert_success(self.run_script("--strict", *options))
+                self.assert_values(KGDB=value, KPROBES=value)
+
     def test_real_guest_host_types_pass_strict_mode(self):
         for host_type, expected in [
             (
