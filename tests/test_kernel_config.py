@@ -1378,7 +1378,8 @@ class ScriptTests(unittest.TestCase):
             # The server profile goes on to its next model.
             ("server", "PREEMPT_NONE", dict(PREEMPT_LAZY="y", PREEMPT_VOLUNTARY="n", NO_HZ_IDLE="y")),
             ("desktop", "PREEMPT", dict(PREEMPT_VOLUNTARY="y", PREEMPT_NONE="n", NO_HZ_IDLE="y")),
-            ("realtime", "PREEMPT", dict(PREEMPT_RT="y", PREEMPT_VOLUNTARY="y", NO_HZ_FULL="y")),
+            # Voluntary preemption depends on !PREEMPT_RT.
+            ("realtime", "PREEMPT", dict(PREEMPT_RT="y", PREEMPT_LAZY="y", PREEMPT_VOLUNTARY="n", NO_HZ_FULL="y")),
             ("realtime", "PREEMPT_RT", dict(PREEMPT="y", PREEMPT_VOLUNTARY="n", NO_HZ_FULL="y")),
             # Without full dynticks the realtime profile uses the idle ones, as on a kernel that lacks them.
             ("realtime", "NO_HZ_FULL", dict(PREEMPT_RT="y", NO_HZ_IDLE="y", HZ_PERIODIC="n")),

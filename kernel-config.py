@@ -4322,6 +4322,10 @@ class KernelConfig:
                 selected = "PREEMPT_RT"
         elif "PREEMPT_RT" in self.defined:
             self.request("PREEMPT_RT", "y" if rt else "n")
+            # Before Linux 7.0 the default model, PREEMPT_NONE, does not exist with PREEMPT_RT, and Kconfig goes back
+            # to the model that the user refuses.
+            if rt and self.refused(selected) and self.available("PREEMPT_LAZY"):
+                selected = "PREEMPT_LAZY"
         (choose or self.choice)(selected)
 
     def tick(self, mode, choose=None):
