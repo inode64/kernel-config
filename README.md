@@ -542,7 +542,7 @@ Overridden settings are skipped before applying their dependencies. RT and NUMA 
   Disables hardening and mitigation symbols discovered from Kconfig prompts (switching the stack-initialization and struct-layout-randomization choices to `INIT_STACK_NONE` and `RANDSTRUCT_NONE` unless a sibling choice member is protected), plus runtime-cost randomization that pattern discovery misses: `RANDOMIZE_KSTACK_OFFSET_DEFAULT`, `SLAB_FREELIST_RANDOM`, `SLAB_FREELIST_HARDENED`, `SHUFFLE_PAGE_ALLOCATOR`, `RANDOM_KMALLOC_CACHES` / `KMALLOC_PARTITION_*`, `PAGE_TABLE_CHECK`.
 
 - `PRUNE_SELFTEST`
-  Disables selftests and test-only options discovered from Kconfig prompts, plus reviewed exceptions including `IO_URING_MOCK_FILE`, `CRYPTO_BENCHMARK`, `MMC_TEST`, `IOMMUFD_TEST`, `HVC_UDBG` and `NFSD_FLEXFILELAYOUT`.
+  Disables selftests and test-only options discovered from Kconfig prompts, plus reviewed exceptions including `IO_URING_MOCK_FILE`, `CRYPTO_BENCHMARK`, `MMC_TEST`, `IOMMUFD_TEST`, `HVC_UDBG`, `NFSD_FLEXFILELAYOUT` and the kernel debugger (`KGDB`).
 
 - `PRUNE_SANITIZERS`
   Disables sanitizer-related options such as KASAN, KCSAN, UBSAN, KCOV, and KMEMLEAK.
@@ -627,7 +627,7 @@ All controls in this table default to `keep`: they add no request of their own, 
 | `--thp-shmem` | `keep`, `never`, `always`, `within_size`, `advise` | Selects the default huge page policy of the internal shmem mount (memfd, System V and shared anonymous memory; `TRANSPARENT_HUGEPAGE_SHMEM_HUGE_*`, Linux 6.19+) and enables transparent huge pages when they are off. It is independent of `--thp`, which governs anonymous memory, and does not change tmpfs mounts. |
 | `--lru-gen` | `keep`, `on`, `off` | Controls multigenerational LRU support and its default activation. |
 | `--zswap` | `keep`, `on`, `off` | `on` requests swap support, zswap, and default activation; `off` removes zswap support. |
-| `--zswap-compressor` | `keep`, `lzo`, `lz4`, `lz4hc`, `zstd`, `deflate`, `842` | Enables zswap support and selects its default compressor, overriding the optimization preset. Activation at boot stays as it is without `--zswap=on`. |
+| `--zswap-compressor` | `keep`, `lzo`, `lz4`, `lz4hc`, `zstd`, `deflate`, `842` | Enables zswap support and selects its default compressor, overriding the optimization preset. On its own it does not turn zswap on at boot. |
 | `--zram` | `keep`, `off`, `module`, `builtin` | Controls zram support and whether it is built into the kernel or a module. |
 | `--zram-compressor` | `keep`, `lzo-rle`, `lzo`, `lz4`, `lz4hc`, `zstd`, `deflate`, `842` | Enables the corresponding backend and selects the default compressor. Retains other backends. |
 | `--numa-balancing` | `keep`, `on`, `off` | `on` requests NUMA, page migration, automatic balancing support, and default activation. |
@@ -1025,7 +1025,8 @@ These are narrower switches for optional subsystems and aggressive cleanup.
 
 Their fixed lists keep any symbol that an enabled feature selects, as discovery-based
 pruning does (`Retaining CONFIG_MPLS: selected by enabled CONFIG_OPENVSWITCH`):
-`olddefconfig` would turn it back on and `--strict` would reject the run.
+`olddefconfig` would turn it back on and `--strict` would reject the run. If the feature
+goes away later in the same run, so does the symbol that was only kept for it.
 
 `PRUNE_UNUSED_MODULES` is intentionally conservative: it requires root, the target tree's `kernelrelease` to match the running kernel, and only handles direct one-symbol/one-module `obj-$(CONFIG_FOO) += foo.o` mappings.
 
