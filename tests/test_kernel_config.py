@@ -2227,6 +2227,69 @@ config HID_LED
         self.assert_symbol("OPENVSWITCH", "y")
         self.assert_symbol("MPLS", "y")
 
+    def test_a_select_whose_condition_is_off_does_not_keep_the_symbol(self):
+        self.add_kconfig("""
+            config OPENVSWITCH
+            \ttristate "Open vSwitch"
+            \tselect MPLS if UNUSED
+            config UNUSED
+            \tbool "Unused"
+            config MPLS
+            \tbool "MultiProtocol Label Switching"
+            config TIPC
+            \ttristate "The TIPC Protocol"
+        """)
+        for unused, kept in (("n", False), ("m", True), ("y", True)):
+            with self.subTest(unused=unused):
+                self.set_baseline_symbols(OPENVSWITCH="m", UNUSED=unused, MPLS="y", TIPC="m")
+                result = self.run_script("--strict", "--prune-unused-net")
+                self.assert_success(result)
+                self.assertEqual("Retaining CONFIG_MPLS" in result.stdout, kept)
+                self.assert_symbol("MPLS", "y" if kept else "n")
+                self.assert_symbol("TIPC", "n")
+
+    def test_a_select_whose_condition_cannot_be_decided_still_keeps_the_symbol(self):
+        self.add_kconfig("""
+            config OPENVSWITCH
+            \ttristate "Open vSwitch"
+            \tselect MPLS if UNUSED = y
+            config MPLS
+            \tbool "MultiProtocol Label Switching"
+        """)
+        self.set_baseline_symbols(OPENVSWITCH="m", MPLS="y")
+        result = self.run_script("--strict", "--prune-unused-net")
+        self.assert_success(result)
+        self.assertIn("Retaining CONFIG_MPLS: selected by enabled CONFIG_OPENVSWITCH", result.stdout)
+        self.assert_symbol("MPLS", "y")
+
+    def test_an_unmet_disable_ignores_a_select_whose_condition_is_off(self):
+        self.add_kconfig("""
+            config PARENT
+            \tbool "Parent"
+            \tselect CHILD if NEED
+            \tselect OTHER if !NEED
+            config NEED
+            \tbool "Need"
+            config CHILD
+            \tbool "Child"
+            config OTHER
+            \tbool "Other"
+        """)
+        config = kernel_config.KernelConfig(self.tree, self.config, kernel_config.Options(), set())
+        config.load_metadata()
+        config.before = {}
+        config.protected = set()
+        config.values = {"PARENT": "y", "NEED": "y", "CHILD": "y", "OTHER": "y"}
+        config.requests = {"CHILD": "n", "OTHER": "n"}
+        buffer = io.StringIO()
+        with contextlib.redirect_stderr(buffer):
+            config.verify()
+        text = buffer.getvalue()
+        child = next(line for line in text.splitlines() if "CONFIG_CHILD" in line)
+        other = next(line for line in text.splitlines() if "CONFIG_OTHER" in line)
+        self.assertIn("selected by: PARENT=y", child)
+        self.assertNotIn("selected by", other)
+
     def test_every_fixed_prune_list_keeps_symbols_selected_by_enabled_features(self):
         self.add_kconfig("""
             config KGDB_HONOUR_BLOCKLIST

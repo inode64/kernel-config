@@ -37,6 +37,13 @@ class SnapshotTests(unittest.TestCase):
     def discover(self, snapshot, category, arch="x86"):
         return metadata(snapshot, arch).prune_groups[category.upper()]
 
+    def test_a_conditional_select_keeps_its_condition(self):
+        for snapshot in SNAPSHOTS:
+            with self.subTest(version=snapshot.name):
+                selectors = metadata(snapshot, "x86").selectors
+                self.assertIn(("PROVE_LOCKING", "!PREEMPT_RT"), selectors["DEBUG_MUTEXES"])
+                self.assertIn(("PROVE_LOCKING", None), selectors["LOCKDEP"])
+
     def test_control_symbol_inventory_across_reference_versions(self):
         for snapshot in SNAPSHOTS:
             with self.subTest(version=snapshot.name):

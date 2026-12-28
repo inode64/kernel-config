@@ -3418,6 +3418,86 @@ def split_expression(expr, operator):
     yield expr[start:].strip()
 
 
+def wrapped(expr):
+    """Whether one pair of parentheses encloses the whole expression."""
+    if not (expr.startswith("(") and expr.endswith(")")):
+        return False
+    depth = 0
+    for index, char in enumerate(expr):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return index == len(expr) - 1
+            if depth < 0:
+                return False
+    return False
+
+
+def negate(value):
+    return {"y": "n", "n": "y", "m": "m"}[value]
+
+
+def meet(left, right, operator):
+    rank = {"n": 0, "m": 1, "y": 2}
+    if operator == "||":
+        return left if rank[left] >= rank[right] else right
+    return left if rank[left] <= rank[right] else right
+
+
+def expr_value(expr, values, depth=0):
+    """'y', 'm' or 'n' of a Kconfig expression, or None when it cannot be decided.
+
+    A symbol missing from the config counts as 'n'. Comparisons, macros and the
+    other forms are left to olddefconfig.
+    """
+    if depth > 12:
+        return None
+    expr = expr.strip()
+    if not expr or any(token in expr for token in ("=", "<", ">", "$", '"', "'")):
+        return None
+    for operator in ("||", "&&"):
+        terms = list(split_expression(expr, operator))
+        if len(terms) > 1:
+            result = None
+            for term in terms:
+                value = expr_value(term, values, depth + 1)
+                if value is None:
+                    return None
+                result = value if result is None else meet(result, value, operator)
+            return result
+    if wrapped(expr):
+        return expr_value(expr[1:-1], values, depth + 1)
+    if expr.startswith("!"):
+        value = expr_value(expr[1:], values, depth + 1)
+        return None if value is None else negate(value)
+    if expr in ("y", "m", "n"):
+        return expr
+    if re.fullmatch(r"\w+", expr):
+        value = values.get(expr, "n")
+        return value if value in ("y", "m", "n") else None
+    return None
+
+
+def condition_holds(expr, values):
+    """False only when a select condition is provably off.
+
+    An expression that cannot be decided stays active, so a prune does not turn
+    off a symbol that olddefconfig may force back on.
+    """
+    return not expr or expr_value(expr, values) != "n"
+
+
+def reverse_dependency(prop, keyword):
+    """(symbol, condition or None) of a select line, or None when it is not one."""
+    body = prop.split("#", 1)[0].strip()
+    match = re.fullmatch(rf"{keyword}\s+(\w+)(?:\s+if\s+(\S(?:.*\S)?))?", body)
+    if not match:
+        return None
+    return match[1], match[2].strip() if match[2] else None
+
+
 def unmet_terms(expr, values, depth=0):
     """Report only provable failures. Kconfig itself resolves complex expressions."""
     if depth > 12:
@@ -3816,7 +3896,8 @@ class KernelConfig:
         self.types: dict[str, str] = {}
         self.prompts: defaultdict[str, list[str]] = defaultdict(list)
         self.depends: defaultdict[str, list[str]] = defaultdict(list)
-        self.selectors: defaultdict[str, list[str]] = defaultdict(list)
+        # Each selected symbol maps to (selector, condition or None).
+        self.selectors: defaultdict[str, list[tuple[str, str | None]]] = defaultdict(list)
         self.prune_groups: defaultdict[str, set[str]] = defaultdict(set)
         self.patterns = {name: rule for name, rule in PRUNE_PATTERNS.items() if getattr(options, "PRUNE_" + name)}
         self.vendor_symbols: defaultdict[str, set[str]] = defaultdict(set)
@@ -3857,8 +3938,9 @@ class KernelConfig:
                 if block["type"]:
                     self.types[sym] = block["type"]
                 for _, prop in block["properties"]:
-                    if prop.startswith(("select ", "select\t")) and len(prop.split()) > 1:
-                        self.selectors[prop.split()[1]].append(sym)
+                    selected = reverse_dependency(prop, "select")
+                    if selected:
+                        self.selectors[selected[0]].append((sym, selected[1]))
                     elif prop.startswith("depends on "):
                         self.depends[sym].append(prop[11:].split("#")[0].strip())
                     elif re.match(r"(bool|tristate|string|int|hex|prompt)\s", prop):
@@ -3880,7 +3962,7 @@ class KernelConfig:
                 continue
             hint = ""
             if wanted == "n":
-                active = [f"{s}={self.value(s)}" for s in self.selectors[sym] if self.value(s) != "n"]
+                active = [f"{s}={self.value(s)}" for s in self.selectors_of(sym, enabled=True)]
                 if active:
                     hint = "; selected by: " + ", ".join(active)
             else:
@@ -4474,14 +4556,27 @@ class KernelConfig:
                 return True
         return False
 
+    def selectors_of(self, sym, *, enabled):
+        """Symbols that select sym. `enabled` keeps only those that are not off.
+
+        A select whose condition is provably off does not count. One that cannot
+        be evaluated still does.
+        """
+        seen = set()
+        for name, cond in self.selectors[sym]:
+            if name in seen or (enabled and self.value(name) == "n") or not condition_holds(cond, self.values):
+                continue
+            seen.add(name)
+            yield name
+
     def unselected(self, targets):
         planned = set(targets) - self.protected
         # Keeping an enabled selector can in turn keep the symbols it selects.
         while True:
             retained = set()
             for sym in sorted(planned):
-                for selector in self.selectors[sym]:
-                    if selector not in planned and self.value(selector) != "n":
+                for selector in self.selectors_of(sym, enabled=True):
+                    if selector not in planned:
                         if sym not in self.kept:
                             print(f"Retaining CONFIG_{sym}: selected by enabled CONFIG_{selector}")
                         retained.add(sym)
@@ -6069,10 +6164,11 @@ class KernelConfig:
         ):
             if control in self.supplied and control not in self.native_allowed:
                 blocked.update(s for s in self.types if s.startswith(prefixes))
-        # A selector would override a protected or explicitly disabled dependency.
+        # A selector would override a protected or explicitly disabled dependency,
+        # unless the select's own condition is off.
         pending = list(blocked)
         while pending:
-            for selector in self.selectors[pending.pop()]:
+            for selector in self.selectors_of(pending.pop(), enabled=False):
                 if selector not in blocked:
                     blocked.add(selector)
                     pending.append(selector)

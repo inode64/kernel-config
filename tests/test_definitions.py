@@ -139,6 +139,21 @@ class SourceTreeTests(unittest.TestCase):
                 with chdir(parent):
                     self.assertEqual(kernel_config.default_tree().name, expected)
 
+    def test_a_select_condition_holds_unless_it_is_provably_off(self):
+        holds = kernel_config.condition_holds
+        self.assertTrue(holds(None, {}))
+        self.assertTrue(holds("YES", {"YES": "y"}))
+        self.assertTrue(holds("MAYBE", {"MAYBE": "m"}))
+        self.assertFalse(holds("NO", {}))
+        self.assertFalse(holds("!YES", {"YES": "y"}))
+        self.assertTrue(holds("!NO", {"NO": "n"}))
+        # !m is m, so the select still applies at module level.
+        self.assertTrue(holds("!MAYBE", {"MAYBE": "m"}))
+        self.assertFalse(holds("NO && YES", {"NO": "n", "YES": "y"}))
+        self.assertTrue(holds("NO || YES", {"NO": "n", "YES": "y"}))
+        # A comparison is not decided here, so the select stays potentially active.
+        self.assertTrue(holds("BAR = y", {"BAR": "n"}))
+
     def test_unmet_terms_ignore_a_dependency_whose_condition_may_be_false(self):
         for expr, unmet in (
             ("A && B", ["A=n", "B=n"]),
