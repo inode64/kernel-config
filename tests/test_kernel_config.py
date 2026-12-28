@@ -3734,6 +3734,48 @@ config HID_LED
         self.assertNotIn("CHECK_WX", self.config.read_text())
         self.assertIn("Skipping protected symbol: CONFIG_CHECK_WX", result.stdout)
 
+    def test_pnfs_block_layout_follows_an_enabled_pnfs_block(self):
+        self.add_kconfig("""
+            config NFS_V4
+            \ttristate "NFS client support for NFS version 4"
+            config BLOCK
+            \tbool
+            config BLK_DEV_DM
+            \ttristate "Device mapper support"
+            config PNFS_BLOCK_LAYOUT
+            \tbool "NFS client support for pNFS block layouts"
+            \tdepends on NFS_V4 && BLOCK && BLK_DEV_DM
+        """)
+        original = self.baseline
+
+        def use(**values):
+            self.baseline = original
+            self.config.write_text(original)
+            self.set_baseline_symbols(NFS_V4="y", BLOCK="y", BLK_DEV_DM="y", **values)
+
+        for old in ("y", "m"):
+            with self.subTest(old=old):
+                use(PNFS_BLOCK=old)
+                self.assert_success(self.run_script("--strict"))
+                self.assert_symbol("PNFS_BLOCK_LAYOUT", "y")
+        use(PNFS_BLOCK="n")
+        self.assert_success(self.run_script("--strict"))
+        self.assertNotIn("PNFS_BLOCK_LAYOUT", self.config.read_text())
+        use()
+        self.assert_success(self.run_script("--strict"))
+        self.assertNotIn("PNFS_BLOCK_LAYOUT", self.config.read_text())
+        use(PNFS_BLOCK="y", PNFS_BLOCK_LAYOUT="n")
+        self.assert_success(self.run_script("--strict"))
+        self.assert_symbol("PNFS_BLOCK_LAYOUT", "n")
+        use(PNFS_BLOCK="y")
+        self.assert_success(self.run_script("--strict", "--disable-symbols=PNFS_BLOCK_LAYOUT"))
+        self.assert_symbol("PNFS_BLOCK_LAYOUT", "n")
+        self.baseline = original
+        self.config.write_text(original)
+        self.set_baseline_symbols(NFS_V4="y", BLOCK="n", BLK_DEV_DM="y", PNFS_BLOCK="y")
+        self.assert_success(self.run_script("--strict"))
+        self.assertNotIn("PNFS_BLOCK_LAYOUT", self.config.read_text())
+
     def test_desktop_enables_preempt_dynamic_on_7_4_lazy_targets(self):
         # 7.4 dropped HAVE_PREEMPT_DYNAMIC; ARCH_HAS_PREEMPT_LAZY gates PREEMPT_DYNAMIC.
         self.add_symbols("ARCH_HAS_PREEMPT_LAZY", "PREEMPT_DYNAMIC")

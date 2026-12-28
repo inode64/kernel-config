@@ -1305,7 +1305,8 @@ Symbols that only exist in newer trees are no-ops on older kernels: among others
 `PREEMPT_LAZY` 6.13+, `CRC_OPTIMIZATIONS` 6.14+, `NO_PAGE_MAPCOUNT` and `DETECT_HUNG_TASK_BLOCKER` 6.15+,
 `X86_NATIVE_CPU` 6.16+, `NETFILTER_XTABLES_LEGACY` 6.17+, `PERSISTENT_HUGE_ZERO_FOLIO` 6.18+,
 `TRANSPARENT_HUGEPAGE_SHMEM_HUGE_*` 6.19+, `RSEQ_SLICE_EXTENSION` 7.0+, `NUMA_MIGRATION` 7.1+,
-`SCHED_CACHE` and `KMALLOC_PARTITION_*` 7.2+.
+`SCHED_CACHE` and `KMALLOC_PARTITION_*` 7.2+, `CHECK_WX` and `PNFS_BLOCK_LAYOUT` 7.4+.
+`PNFS_BLOCK_LAYOUT` is the pNFS block-volume prompt. Through 7.3 `PNFS_BLOCK` had no prompt and defaulted to `NFS_V4`, so the script turns the new option on when that baseline value is enabled and the new option has not been set. `PNFS_SCSI_LAYOUT` keeps its own default.
 
 ### HugeTLB vmemmap optimization before 7.2
 

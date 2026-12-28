@@ -4756,6 +4756,21 @@ class KernelConfig:
         if self.values.get(new) != wanted:
             self.set_value(new, wanted)
 
+    def carry_pnfs_block_layout(self):
+        """Keep pNFS block volumes across the Linux 7.4 split.
+
+        Through 7.3 PNFS_BLOCK had no prompt and defaulted to NFS_V4, so an
+        enabled client built the block layout. 7.4 adds PNFS_BLOCK_LAYOUT
+        with default n and leaves PNFS_BLOCK for the SCSI layout to select.
+        A value already set for the new option wins.
+        """
+        new = "PNFS_BLOCK_LAYOUT"
+        if new not in self.defined or new in self.before or self.before.get("PNFS_BLOCK", "n") == "n":
+            return
+        if self.refused(new):
+            return
+        self.prefer(new)
+
     def prune_options(self):
         o = self.options
         if o.ALL_OPTIMIZATIONS:
@@ -6066,6 +6081,7 @@ class KernelConfig:
         self.explicit_controls()
         self.extra_devices()
         self.carry_check_wx()
+        self.carry_pnfs_block_layout()
         self.apply_overrides()
         if o.NATIVE_ARCH and self.native:
             self.native_arch()
