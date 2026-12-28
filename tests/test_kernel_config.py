@@ -2894,6 +2894,41 @@ config HID_LED
         self.assert_success(self.run_script("--strict", "--host-type=qemu", "--iommu-support=off"))
         self.assert_symbol("X86_X2APIC", "y")
 
+    def test_iommu_domain_applies_only_while_support_stays_on(self):
+        members = ("IOMMU_DEFAULT_DMA_STRICT", "IOMMU_DEFAULT_DMA_LAZY", "IOMMU_DEFAULT_PASSTHROUGH")
+        self.add_symbols("IOMMU_SUPPORT", "X86")
+        self.add_choice(*members)
+        self.set_baseline_symbols(IOMMU_SUPPORT="y", IOMMU_DEFAULT_DMA_LAZY="y")
+        self.assert_success(self.run_script("--strict", "--iommu-domain=passthrough"))
+        self.assert_symbol("IOMMU_DEFAULT_PASSTHROUGH", "y")
+        self.assert_symbol("IOMMU_DEFAULT_DMA_LAZY", "n")
+        self.assert_symbol("IOMMU_DEFAULT_DMA_STRICT", "n")
+        self.config.write_text(self.baseline)
+        self.set_baseline_symbols(IOMMU_SUPPORT="n", IOMMU_DEFAULT_DMA_LAZY="y")
+        result = self.run_script("--strict", "--iommu-domain=passthrough")
+        self.assert_success(result)
+        self.assertIn("left unchanged", result.stdout)
+        self.assert_symbol("IOMMU_DEFAULT_DMA_LAZY", "y")
+        self.assert_symbol("IOMMU_SUPPORT", "n")
+        self.config.write_text(self.baseline)
+        self.set_baseline_symbols(X86="y", IOMMU_SUPPORT="n", IOMMU_DEFAULT_DMA_STRICT="y")
+        self.assert_success(self.run_script("--strict", "--iommu-support=on", "--iommu-domain=lazy"))
+        self.assert_symbol("IOMMU_SUPPORT", "y")
+        self.assert_symbol("IOMMU_DEFAULT_DMA_LAZY", "y")
+        self.assert_symbol("IOMMU_DEFAULT_DMA_STRICT", "n")
+        self.config.write_text(self.baseline)
+        before = self.config.read_text()
+        result = self.run_script("--iommu-support=off", "--iommu-domain=lazy")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("conflicts with IOMMU_SUPPORT=off", result.stderr)
+        self.assertEqual(self.config.read_text(), before)
+        self.set_baseline_symbols(IOMMU_SUPPORT="y", IOMMU_DEFAULT_DMA_LAZY="y")
+        self.assert_success(
+            self.run_script("--strict", "--iommu-domain=passthrough", "--disable-symbols=IOMMU_DEFAULT_PASSTHROUGH")
+        )
+        self.assert_symbol("IOMMU_DEFAULT_PASSTHROUGH", "n")
+        self.assert_symbol("IOMMU_DEFAULT_DMA_LAZY", "y")
+
     def test_guest_host_types_enable_parents_drop_hidden_and_follow_modular_deps(self):
         self.add_kconfig("""
             config HYPERVISOR_GUEST

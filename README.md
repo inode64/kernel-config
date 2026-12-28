@@ -709,6 +709,9 @@ These options change kernel build configuration and defaults. They do not create
 - `IOMMU_SUPPORT=none|auto|on|off`
   Keeps or prunes generic IOMMU support and selects `AMD_IOMMU` or `INTEL_IOMMU` from the resolved CPU vendor; when the vendor is unknown, as when the configuration is built on another architecture, both stay as they are. `auto` keeps IOMMU support only when the host exposes `/sys/class/iommu` entries or an ACPI `DMAR`/`IVRS` table; a CPU or firmware without either (a Celeron without VT-d, for example) prunes it.
 
+- `IOMMU_DOMAIN=keep|strict|lazy|passthrough`
+  Selects the default DMA domain when IOMMU support stays enabled: `IOMMU_DEFAULT_DMA_STRICT`, `IOMMU_DEFAULT_DMA_LAZY` or `IOMMU_DEFAULT_PASSTHROUGH`. `keep` (the default) leaves the choice alone. The request is skipped when support is off, including when `IOMMU_SUPPORT=auto` finds no IOMMU, so a strict run on a machine without VT-d or AMD-Vi still succeeds. `passthrough` identity-maps trusted devices (the same result as `iommu.passthrough=1`); untrusted devices stay strict, as that Kconfig choice describes. `profiles/server-kvm-host.py` passes it. Combining it with `IOMMU_SUPPORT=off` is rejected. It changes the built-in default, not the domain of a kernel that is already running.
+
 - `NUMA_SUPPORT=none|auto|on|off`
   Keeps or prunes `CONFIG_NUMA` based on currently visible NUMA nodes.
 
@@ -918,7 +921,7 @@ must be validated on the resulting kernel.
 `profiles/server-kvm-host.py` combines the server scheduling profile with
 `--all-optimizations` (and therefore its full pruning set, see
 `ALL_OPTIMIZATIONS`), the `qemu,docker` application profiles, bare-metal host
-type and the hardware filters in `auto` mode. It also defaults to a **strict dry run** and accepts trailing
+type and the hardware filters in `auto` mode. It also selects `IOMMU_DOMAIN=passthrough` so that, when an IOMMU stays enabled, trusted devices are identity-mapped. It also defaults to a **strict dry run** and accepts trailing
 overrides. Run it on the target host so the `auto` detections see the real CPU,
 firmware, NUMA and DMA engines. It enables `MAGIC_SYSRQ` (kept for console
 emergencies, with `MAGIC_SYSRQ_SERIAL` off) and disables

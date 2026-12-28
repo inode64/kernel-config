@@ -35,6 +35,9 @@ OPTIONS = (
     "--tpm-support=auto",
     "--dma-engine-support=auto",
     "--iommu-support=auto",
+    # Identity-map trusted devices once an IOMMU stays enabled. auto above
+    # turns support off when the host has none, and the domain is then skipped.
+    "--iommu-domain=passthrough",
     "--numa-support=auto",
     "--applications=qemu,docker",
     # Set explicitly, so a baseline left by an earlier run converges too. An older

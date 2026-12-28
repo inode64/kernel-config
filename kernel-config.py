@@ -2910,6 +2910,7 @@ Options:
   --ipmi-ssif MODE
   --serial-support MODE
   --iommu-support MODE
+  --iommu-domain MODE
   --numa-support MODE
   --nr-cpus VALUE
   --protected-config-symbols LIST
@@ -3002,6 +3003,7 @@ Notes:
   --tpm-support accepts: none, auto, on, off.
   --dma-engine-support accepts: none, auto, on, off.
   --iommu-support accepts: none, auto, on, off. auto keeps IOMMU support only with /sys/class/iommu entries or an ACPI DMAR/IVRS table.
+  --iommu-domain accepts: keep, strict, lazy, passthrough (default: keep). It selects the DMA domain when IOMMU support stays enabled and leaves it unchanged when support is off.
   --numa-support accepts: none, auto, on, off.
   --platform-drivers accepts: none, auto (default: none). auto requests the platform drivers evidenced by /sys/bus/acpi, /sys/class/dmi, /sys/bus/pci and /proc/cpuinfo on the running host, printing the evidence for each symbol.
   --intel-idxd accepts: none, auto, on, off. auto checks bound IDXD devices and CPU MOVDIR64B support.
@@ -3099,6 +3101,7 @@ class Options:
     IPMI_SSIF: NoneAutoOnOff = "none"
     SERIAL_SUPPORT: Literal["none", "auto"] = "none"
     IOMMU_SUPPORT: str = "none"
+    IOMMU_DOMAIN: Literal["keep", "strict", "lazy", "passthrough"] = "keep"
     NUMA_SUPPORT: str = "none"
     NR_CPUS: str = "none"
     PROTECTED_CONFIG_SYMBOLS: str = "CONFIG_ARCH_PKEY_BITS"
@@ -3391,6 +3394,8 @@ def validate_options(o: Options) -> None:
             raise ValueError(f"PREEMPTION=rt conflicts with THP_SHMEM={o.THP_SHMEM}")
         if o.balancing == "on":
             raise ValueError("PREEMPTION=rt conflicts with NUMA balancing=on")
+    if o.IOMMU_DOMAIN != "keep" and o.IOMMU_SUPPORT == "off":
+        raise ValueError(f"IOMMU_DOMAIN={o.IOMMU_DOMAIN} conflicts with IOMMU_SUPPORT=off")
 
 
 def symbol_list(raw, setting):
@@ -5531,6 +5536,28 @@ class KernelConfig:
         ):
             self.set_value(sym, "y" if any(flag in text for text in features) else "n")
 
+    def iommu_domain(self):
+        """Select the DMA domain while IOMMU support stays on.
+
+        Passthrough identity-maps trusted devices. Kconfig keeps untrusted
+        devices strict. When support is off the choice is hidden, so the
+        request is skipped rather than recorded as unmet.
+        """
+        mode = self.options.IOMMU_DOMAIN
+        if mode == "keep" or self.options.IOMMU_SUPPORT == "off":
+            return
+        if not self.enabled("IOMMU_SUPPORT"):
+            print(f"    (IOMMU_DOMAIN={mode} left unchanged: CONFIG_IOMMU_SUPPORT is off)")
+            return
+        selected = {
+            "strict": "IOMMU_DEFAULT_DMA_STRICT",
+            "lazy": "IOMMU_DEFAULT_DMA_LAZY",
+            "passthrough": "IOMMU_DEFAULT_PASSTHROUGH",
+        }[mode]
+        if self.refused(selected):
+            return
+        self.choice(selected)
+
     def hardware(self):
         o = self.options
         vendor = o.CPU_VENDOR_FILTER
@@ -5595,6 +5622,7 @@ class KernelConfig:
                             name.upper() + "_IOMMU",
                             "y" if name == self.target_vendor else "n",
                         )
+        self.iommu_domain()
         if o.NR_CPUS.isdigit() and "NR_CPUS" in self.defined:
             n = int(o.NR_CPUS)
             # MAXSMP fixes the value at 8192. Without it, and without CPUMASK_OFFSTACK that it selects, the most is 512.
