@@ -164,6 +164,18 @@ class SourceTreeTests(unittest.TestCase):
             with self.subTest(expr=expr):
                 self.assertEqual(kernel_config.unmet_terms(expr, {"YES": "y"}), unmet)
 
+    def test_unmet_terms_apply_a_dependency_only_while_its_condition_holds(self):
+        held = {"C": "y", "YES": "y"}
+        self.assertEqual(kernel_config.unmet_terms("A && B if C", held), ["A=n", "B=n"])
+        self.assertEqual(kernel_config.unmet_terms("YES if C", held), [])
+        self.assertEqual(kernel_config.unmet_terms("A && B if C", {"C": "n"}), [])
+        # !m is m, so the dependency is not off: the symbol can still be a module.
+        self.assertEqual(kernel_config.unmet_terms("A && B if C", {"C": "m"}), [])
+        self.assertEqual(kernel_config.unmet_terms("(A && B) if (C || D)", {"C": "y"}), ["A=n", "B=n"])
+        self.assertEqual(kernel_config.unmet_terms("(A && B) if (C || D)", {}), [])
+        # A comparison is not decided here.
+        self.assertEqual(kernel_config.unmet_terms("A if BAR = y", {"A": "n", "BAR": "y"}), [])
+
     def test_a_module_meets_a_dependency_and_its_negation(self):
         for value, met, negated in (("y", [], ["SYM=y"]), ("m", [], []), ("n", ["SYM=n"], [])):
             with self.subTest(value=value):

@@ -686,6 +686,53 @@ class ScriptTests(unittest.TestCase):
         self.assert_symbol("PREEMPT_NONE", "y")
         self.assert_symbol("PREEMPT_LAZY", "n")
 
+    def test_server_profile_applies_a_conditional_dependency_only_while_it_holds(self):
+        # depends on ARCH_NO_PREEMPT if REQUIRE: the model is unavailable only
+        # when REQUIRE is on and the architecture symbol is off.
+        self.add_kconfig("""
+            config REQUIRE
+            \tbool
+
+            config ARCH_NO_PREEMPT
+            \tbool
+
+            config PREEMPT_NONE
+            \tbool "No Forced Preemption (Server)"
+            \tdepends on ARCH_NO_PREEMPT if REQUIRE
+        """)
+        self.set_baseline_symbols(REQUIRE="y", ARCH_NO_PREEMPT="n", PREEMPT_NONE="n")
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
+        self.assert_symbol("PREEMPT_NONE", "n")
+        self.set_baseline_symbols(REQUIRE="n", ARCH_NO_PREEMPT="n", PREEMPT_NONE="n")
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
+        self.assert_symbol("PREEMPT_NONE", "y")
+
+    def test_an_unmet_request_names_a_conditional_dependency_only_when_it_applies(self):
+        self.add_kconfig("""
+            config REQUIRE
+            \tbool
+            config NEEDED
+            \tbool
+            config TARGET
+            \tbool "Target"
+            \tdepends on NEEDED if REQUIRE
+        """)
+        config = kernel_config.KernelConfig(self.tree, self.config, kernel_config.Options(), set())
+        config.load_metadata()
+        config.before = {}
+        config.protected = set()
+
+        def report(require):
+            config.values = {"REQUIRE": require, "NEEDED": "n", "TARGET": "n"}
+            config.requests = {"TARGET": "y"}
+            buffer = io.StringIO()
+            with contextlib.redirect_stderr(buffer):
+                config.verify()
+            return next(line for line in buffer.getvalue().splitlines() if "CONFIG_TARGET" in line)
+
+        self.assertIn("depends on NEEDED if REQUIRE; unmet: NEEDED=n", report("y"))
+        self.assertNotIn("unmet:", report("n"))
+
     def test_server_profile_uses_idle_ticks_and_drops_rcu_offload_default(self):
         # A 64-bit SMP baseline advertises full-dynticks capabilities and may
         # still offload every CPU. The server profile must not keep that.

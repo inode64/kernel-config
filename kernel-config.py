@@ -3446,17 +3446,41 @@ def meet(left, right, operator):
     return left if rank[left] <= rank[right] else right
 
 
+def split_conditional(expr):
+    """Split 'EXPR if COND' at the top-level if. None when there is none."""
+    depth = 0
+    for index, char in enumerate(expr):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif depth == 0 and expr.startswith(" if ", index):
+            left, cond = expr[:index].strip(), expr[index + 4 :].strip()
+            if left and cond:
+                return left, cond
+    return None
+
+
 def expr_value(expr, values, depth=0):
     """'y', 'm' or 'n' of a Kconfig expression, or None when it cannot be decided.
 
     A symbol missing from the config counts as 'n'. Comparisons, macros and the
-    other forms are left to olddefconfig.
+    other forms are left to olddefconfig. 'depends on EXPR if COND' constrains
+    the symbol only while COND is set, which is EXPR || !COND.
     """
     if depth > 12:
         return None
     expr = expr.strip()
     if not expr or any(token in expr for token in ("=", "<", ">", "$", '"', "'")):
         return None
+    conditional = split_conditional(expr)
+    if conditional:
+        left, cond = conditional
+        left_value = expr_value(left, values, depth + 1)
+        cond_value = expr_value(cond, values, depth + 1)
+        if left_value is None or cond_value is None:
+            return None
+        return meet(left_value, negate(cond_value), "||")
     for operator in ("||", "&&"):
         terms = list(split_expression(expr, operator))
         if len(terms) > 1:
@@ -3498,29 +3522,41 @@ def reverse_dependency(prop, keyword):
     return match[1], match[2].strip() if match[2] else None
 
 
-def unmet_terms(expr, values, depth=0):
-    """Report only provable failures. Kconfig itself resolves complex expressions."""
-    if depth > 12:
-        return []
+def failing_terms(expr, values, depth=0):
+    """The symbols that make an expression already known to be 'n'."""
     expr = expr.strip()
-    if re.search(r"\sif\s", expr):  # "depends on EXPR if CONDITION", from Linux 7.0
-        return []
-    for op in ("||", "&&"):
-        terms = list(split_expression(expr, op))
+    conditional = split_conditional(expr)
+    if conditional:
+        return failing_terms(conditional[0], values, depth + 1)
+    for operator in ("||", "&&"):
+        terms = list(split_expression(expr, operator))
         if len(terms) > 1:
-            failures = [unmet_terms(t, values, depth + 1) for t in terms]
-            if op == "||" and not all(failures):
-                return []
-            return [term for group in failures for term in group]
-    if expr.startswith("(") and expr.endswith(")"):
-        return unmet_terms(expr[1:-1], values, depth + 1)
-    if re.fullmatch(r"!?\w+", expr) and expr not in ("n", "y", "m"):
-        sym = expr.removeprefix("!")
-        value = values.get(sym, "n")
-        # A module does not stop "!SYM": in Kconfig !m is m.
-        if value == ("y" if expr.startswith("!") else "n"):
-            return [f"{sym}={value}"]
-    return []
+            failed = [
+                term
+                for piece in terms
+                if expr_value(piece, values, depth + 1) == "n"
+                for term in failing_terms(piece, values, depth + 1)
+            ]
+            return failed or [expr]
+    if wrapped(expr):
+        return failing_terms(expr[1:-1], values, depth + 1)
+    if expr.startswith("!") and re.fullmatch(r"\w+", expr[1:].strip()):
+        sym = expr[1:].strip()
+        return [f"{sym}={values.get(sym, 'n')}"]
+    if re.fullmatch(r"\w+", expr) and expr not in ("y", "m", "n"):
+        return [f"{expr}={values.get(expr, 'n')}"]
+    return [expr]
+
+
+def unmet_terms(expr, values, depth=0):
+    """Symbols that provably make expr 'n'. Unknown or satisfied expressions yield nothing.
+
+    Kconfig itself resolves comparisons and macros. 'depends on EXPR if COND'
+    (Linux 7.0) fails only when COND is 'y' and EXPR is 'n'.
+    """
+    if depth > 12 or expr_value(expr, values, depth) != "n":
+        return []
+    return failing_terms(expr, values, depth)
 
 
 def show_changes(before, after):
