@@ -59,11 +59,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The oldest supported series and the newest release the script was reviewed against.
+        # The oldest supported series, the 6.18 LTS and the newest release the script was reviewed against.
         # Checksums: https://cdn.kernel.org/pub/linux/kernel/v7.x/sha256sums.asc and v6.x.
         linux:
           - version: '6.12.123'
             sha256: 392e4f76ff9c70efabf4dc6d35ed340934b8b8c58e1c02fe8e19c53d842d37d5
+          - version: '6.18.71'
+            sha256: d11c81147c62c5e79497a5b21c53e157cc76ffca768b677f52d8433664896536
           - version: '7.4'
             sha256: 59e4a4492710120c2bbbb4308a230137d40e5c3addfda656ef443153f02c5db6
     env:

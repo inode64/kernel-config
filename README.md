@@ -1450,7 +1450,7 @@ Optional integration tests run the real `olddefconfig` target from a complete ke
 make test-integration KERNEL_TEST_SRCDIR=/path/to/linux
 ```
 
-CI runs them on the oldest supported series and on a recent stable release, both with `x86_64_defconfig`. The two versions and the checksums of their archives are in `.github/workflows/check.yml`.
+CI runs them on the oldest supported series, the 6.18 LTS and a recent stable release, all with `x86_64_defconfig`. The versions and the checksums of their archives are in `.github/workflows/check.yml`.
 
 The integration tests copy configuration/build tooling and generated includes into a temporary tree, link the other source paths, and verify that the supplied source `.config` is unchanged. They exercise preemption/RT, tick choices, THP, LRU, zswap/zram, NUMA migration, kmalloc partitioning, BBR, io_uring, runtime verification, `SCHED_CACHE`, and initrd decoding. They also check strict rejection, dry-run, idempotence, module/NFS risk controls, the NFS server profile, deprecated aliases, quoted Netfilter prompts and EXPERT-gated pruning. Reference-only Kconfig snapshots do not replace these integration tests.
 
