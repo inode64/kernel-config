@@ -1299,6 +1299,7 @@ removed later:
 | `HYPERV_IOMMU` | 7.1 | built unconditionally with `HYPERV` |
 | `RANDOM_KMALLOC_CACHES` | 7.1 | `KMALLOC_PARTITION_CACHES` / `_RANDOM` / `_TYPED`; the old name only carries its value over |
 | `HAVE_PREEMPT_DYNAMIC` | 7.3 | `ARCH_HAS_PREEMPT_LAZY` gates `PREEMPT_DYNAMIC` from 7.4 |
+| `DEBUG_WX` | 7.3 | `CHECK_WX`. The baseline value is copied when `CHECK_WX` is still unset: the new option defaults to `STRICT_KERNEL_RWX`, so a check that was off would turn on and one that was on with strict RWX off would disappear |
 
 Symbols that only exist in newer trees are no-ops on older kernels: among others,
 `PREEMPT_LAZY` 6.13+, `CRC_OPTIMIZATIONS` 6.14+, `NO_PAGE_MAPCOUNT` and `DETECT_HUNG_TASK_BLOCKER` 6.15+,

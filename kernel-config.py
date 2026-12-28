@@ -4736,6 +4736,26 @@ class KernelConfig:
                 self.request(sym, level)
         self.disable("SYSFB_SIMPLEFB")
 
+    def carry_check_wx(self):
+        """Keep the W+X check a baseline chose before Linux 7.4 renamed it.
+
+        DEBUG_WX had no default. CHECK_WX defaults to STRICT_KERNEL_RWX, so
+        olddefconfig would enable the check for a config that had it off and
+        drop it when strict RWX is off but the check was on. A value already
+        set for CHECK_WX is a choice made on 7.4 and wins.
+        """
+        new = "CHECK_WX"
+        if new not in self.defined or new in self.before or "DEBUG_WX" not in self.before:
+            return
+        wanted = self.before["DEBUG_WX"]
+        if wanted not in ("y", "n") or self.refused(new):
+            return
+        if wanted == "y" and not self.available(new):
+            return
+        # An absent symbol reads as n, but only a written line stops the new default.
+        if self.values.get(new) != wanted:
+            self.set_value(new, wanted)
+
     def prune_options(self):
         o = self.options
         if o.ALL_OPTIMIZATIONS:
@@ -6045,6 +6065,7 @@ class KernelConfig:
             self.applications(o.applications)
         self.explicit_controls()
         self.extra_devices()
+        self.carry_check_wx()
         self.apply_overrides()
         if o.NATIVE_ARCH and self.native:
             self.native_arch()

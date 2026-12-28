@@ -3694,6 +3694,46 @@ config HID_LED
         self.assert_symbol("CONNECTOR", "y")
         self.assert_symbol("PROC_EVENTS", "y")
 
+    def test_debug_wx_value_is_carried_to_check_wx(self):
+        self.add_symbols("MMU")
+        self.add_kconfig("""
+            config CHECK_WX
+            \tbool "Warn on W+X mappings at boot"
+            \tdepends on MMU
+        """)
+        original = self.baseline
+
+        def use(**values):
+            self.baseline = original
+            self.config.write_text(original)
+            self.set_baseline_symbols(MMU="y", **values)
+
+        use(DEBUG_WX="n")
+        self.assert_success(self.run_script("--strict"))
+        self.assert_symbol("CHECK_WX", "n")
+        use(DEBUG_WX="y")
+        self.assert_success(self.run_script("--strict"))
+        self.assert_symbol("CHECK_WX", "y")
+        use(DEBUG_WX="y", CHECK_WX="n")
+        self.assert_success(self.run_script("--strict"))
+        self.assert_symbol("CHECK_WX", "n")
+        use()
+        self.assert_success(self.run_script("--strict"))
+        self.assertNotIn("CHECK_WX", self.config.read_text())
+        self.baseline = original
+        self.config.write_text(original)
+        self.set_baseline_symbols(MMU="n", DEBUG_WX="y")
+        self.assert_success(self.run_script("--strict"))
+        self.assertNotIn("CHECK_WX", self.config.read_text())
+        use(DEBUG_WX="y")
+        self.assert_success(self.run_script("--strict", "--disable-symbols=CHECK_WX"))
+        self.assert_symbol("CHECK_WX", "n")
+        use(DEBUG_WX="y")
+        result = self.run_script("--strict", "--protected-config-symbols=CHECK_WX")
+        self.assert_success(result)
+        self.assertNotIn("CHECK_WX", self.config.read_text())
+        self.assertIn("Skipping protected symbol: CONFIG_CHECK_WX", result.stdout)
+
     def test_desktop_enables_preempt_dynamic_on_7_4_lazy_targets(self):
         # 7.4 dropped HAVE_PREEMPT_DYNAMIC; ARCH_HAS_PREEMPT_LAZY gates PREEMPT_DYNAMIC.
         self.add_symbols("ARCH_HAS_PREEMPT_LAZY", "PREEMPT_DYNAMIC")
