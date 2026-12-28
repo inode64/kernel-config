@@ -4879,6 +4879,21 @@ class KernelConfig:
             return
         self.prefer(sym)
 
+    def amd_pstate_mode(self):
+        """Passive mode, so the profile's cpufreq governor writes the target.
+
+        Active mode (3, the Kconfig default) ignores the desired-performance
+        register and follows the energy-performance preference. Guided mode
+        only clamps minimum and maximum. Passive (2) is the mode those
+        governors drive. The integer stays untouched when the driver is off:
+        an Intel vendor filter or an explicit disable would otherwise leave
+        a request that strict validation cannot satisfy.
+        """
+        mode = "X86_AMD_PSTATE_DEFAULT_MODE"
+        if not self.enabled("X86_AMD_PSTATE") or mode not in self.defined:
+            return
+        self.set_value(mode, "2")
+
     def x2apic(self):
         if not self.enabled("HYPERVISOR_GUEST") and (
             ("IOMMU_SUPPORT" in self.defined and not self.enabled("IOMMU_SUPPORT")) or not self.available("IRQ_REMAP")
@@ -6041,6 +6056,9 @@ class KernelConfig:
         if o.OPTIMIZATION_PROFILE == "server":
             # qemu can enable HUGETLBFS after the profile; HVO follows that result.
             self.hvo()
+        if o.OPTIMIZATION_PROFILE in ("server", "desktop", "realtime"):
+            # The vendor filter and an explicit driver disable have already run.
+            self.amd_pstate_mode()
         if o.OPTIMIZATION_PROFILE == "server" and self.enabled("MEMORY_FAILURE"):
             self.prefer("ACPI_APEI_MEMORY_FAILURE")
             if self.enabled("X86_MCE") and "RAS_CEC" in self.defined:

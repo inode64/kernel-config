@@ -244,6 +244,7 @@ class PerformanceControlTests(unittest.TestCase):
             "CONFIG_VIRT_CPU_ACCOUNTING_GEN: y -> n",
             "CONFIG_MQ_IOSCHED_DEADLINE: n -> y",
             "CONFIG_TCP_CONG_BBR: n -> y",
+            "CONFIG_X86_AMD_PSTATE_DEFAULT_MODE: 3 -> 2",
         )
         self.assertNotIn("CONFIG_X86_NATIVE_CPU", output)
         self.assertNotIn("CONFIG_NET_SCH_FQ:", output, "the server profile must keep NET_SCH_FQ=m")
@@ -255,6 +256,7 @@ class PerformanceControlTests(unittest.TestCase):
             "CONFIG_IOSCHED_BFQ: n -> y",
             "CONFIG_TICK_CPU_ACCOUNTING: n -> y",
             "CONFIG_CPU_IDLE_GOV_TEO: n -> y",
+            "CONFIG_X86_AMD_PSTATE_DEFAULT_MODE: 3 -> 2",
         )
 
     def test_desktop_example_defaults_to_a_preview_and_accepts_overrides(self):
@@ -303,6 +305,7 @@ class PerformanceControlTests(unittest.TestCase):
             "CONFIG_MAGIC_SYSRQ: n -> y",
             "CONFIG_MAGIC_SYSRQ_SERIAL: y -> n",
             "CONFIG_RCU_NOCB_CPU_DEFAULT_ALL: y -> n",
+            "CONFIG_X86_AMD_PSTATE_DEFAULT_MODE: 3 -> 2",
         )
 
     def test_cpu_vendor_filter(self):
@@ -318,6 +321,7 @@ class PerformanceControlTests(unittest.TestCase):
         self.assertNotIn(
             "Disabling: CONFIG_X86_AMD_PSTATE_DEFAULT_MODE", output, "int symbols must not be pruned by vendor"
         )
+        self.assertNotIn("CONFIG_X86_AMD_PSTATE_DEFAULT_MODE:", output)
 
     def test_cpu_vendor_filter_without_expert_leaves_hidden_prompts_alone(self):
         self.set_symbol("--disable", "EXPERT")

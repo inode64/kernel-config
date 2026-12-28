@@ -3211,6 +3211,88 @@ config HID_LED
         self.assert_success(self.run_script("--strict", "--cpu-vendor-filter=amd"))
         self.assert_symbol("INTEL_IDLE", "n")
 
+    def test_profiles_select_passive_amd_pstate_while_the_driver_stays_on(self):
+        mode = "X86_AMD_PSTATE_DEFAULT_MODE"
+        self.add_symbols("X86", "EXPERT")
+        self.add_kconfig(
+            """
+            config PROCESSOR_SELECT
+            \tbool "Supported processor vendors" if EXPERT
+            config CPU_SUP_AMD
+            \tbool "Support AMD processors" if PROCESSOR_SELECT
+            config CPU_SUP_INTEL
+            \tbool "Support Intel processors" if PROCESSOR_SELECT
+        """,
+            path="arch/x86/Kconfig.cpu",
+        )
+        self.add_kconfig(
+            """
+            config X86_INTEL_PSTATE
+            \tbool "Intel P state control"
+            config X86_AMD_PSTATE
+            \tbool "AMD Processor P-State driver"
+            config X86_AMD_PSTATE_DEFAULT_MODE
+            \tint "AMD Processor P-State default mode"
+            \tdepends on X86_AMD_PSTATE
+            config X86_ACPI_CPUFREQ
+            \ttristate "ACPI Processor P-States driver"
+        """,
+            path="drivers/cpufreq/Kconfig.x86",
+        )
+        self.set_baseline_symbols(
+            X86="y",
+            EXPERT="y",
+            PROCESSOR_SELECT="n",
+            CPU_SUP_AMD="y",
+            CPU_SUP_INTEL="y",
+            X86_AMD_PSTATE="y",
+            X86_INTEL_PSTATE="n",
+            X86_ACPI_CPUFREQ="n",
+            **{mode: "3"},
+        )
+        kept = self.baseline
+        for profile in ("server", "desktop", "realtime"):
+            with self.subTest(profile=profile):
+                self.config.write_text(kept)
+                result = self.run_script("--strict", f"--optimization-profile={profile}")
+                self.assert_success(result)
+                self.assert_symbol("X86_AMD_PSTATE", "y")
+                self.assert_symbol(mode, "2")
+        self.config.write_text(kept)
+        result = self.run_script("--strict")
+        self.assert_success(result)
+        self.assert_symbol(mode, "3")
+        self.assertNotIn(f"Setting: CONFIG_{mode}", result.stdout)
+        self.config.write_text(kept)
+        result = self.run_script("--strict", "--optimization-profile=server", f"--protected-config-symbols={mode}")
+        self.assert_success(result)
+        self.assert_symbol(mode, "3")
+        self.assertIn(f"Skipping protected symbol: CONFIG_{mode}", result.stdout)
+        self.assertNotIn(f"Setting: CONFIG_{mode}", result.stdout)
+        self.config.write_text(kept)
+        self.baseline = kept
+        self.set_baseline_symbols(X86_AMD_PSTATE="n")
+        result = self.run_script("--strict", "--optimization-profile=server")
+        self.assert_success(result)
+        self.assert_symbol("X86_AMD_PSTATE", "n")
+        self.assert_symbol(mode, "3")
+        self.assertNotIn(f"Setting: CONFIG_{mode}", result.stdout)
+        self.baseline = kept
+        self.config.write_text(kept)
+        result = self.run_script("--strict", "--optimization-profile=server", "--disable-symbols=X86_AMD_PSTATE")
+        self.assert_success(result)
+        self.assert_symbol("X86_AMD_PSTATE", "n")
+        self.assert_symbol(mode, "3")
+        self.assertNotIn(f"Setting: CONFIG_{mode}", result.stdout)
+        self.config.write_text(kept)
+        result = self.run_script("--strict", "--optimization-profile=server", "--cpu-vendor-filter=intel")
+        self.assert_success(result)
+        self.assert_symbol("X86_AMD_PSTATE", "n")
+        self.assert_symbol("X86_INTEL_PSTATE", "y")
+        self.assert_symbol(mode, "3")
+        self.assertNotIn(f"Setting: CONFIG_{mode}", result.stdout)
+        self.assertNotIn(f"Disabling: CONFIG_{mode}", result.stdout)
+
     def test_profiles_tune_slub_cpu_partial_base_small_and_raid6_benchmark(self):
         self.add_kconfig("""
             config EXPERT
