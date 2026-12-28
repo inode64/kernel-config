@@ -2980,7 +2980,7 @@ Notes:
   --io-uring accepts: keep, on, off (default: keep).
   Symbol lists are comma-separated, case-sensitive Kconfig names (optional CONFIG_ prefix).
   --disable-symbols, --module-symbols and --enable-symbols apply last; module requires MODULES=y.
-  HUGETLB_PAGE_OPTIMIZE_VMEMMAP_DEFAULT_ON is disabled on trees older than Linux 7.2; requesting or protecting it there is an unmet request.
+  HUGETLB_PAGE_OPTIMIZE_VMEMMAP_DEFAULT_ON is disabled on trees older than Linux 7.2; requesting or protecting it there is an unmet request. From 7.2 the server profile turns it on when HUGETLBFS is enabled.
   Explicit tuning controls override profile defaults. keep leaves the profile/baseline unchanged.
   The all-optimizations preset does not enable --prune-hardening.
   --optimization-profile accepts: none, auto, server, desktop, realtime.
@@ -4866,6 +4866,19 @@ class KernelConfig:
         if self.available(selected):
             self.select(selected)
 
+    def hvo(self):
+        """Server profile: default HVO on from Linux 7.2 when HugeTLB is on.
+
+        Each 2 MB hugepage then drops about 28 KiB of struct page memory.
+        Before 7.2, freeing those pages corrupts struct page, and
+        apply_overrides keeps this default off. The profile does not enable
+        HUGETLBFS to get the saving, and an explicit disable wins.
+        """
+        sym = "HUGETLB_PAGE_OPTIMIZE_VMEMMAP_DEFAULT_ON"
+        if self.version < (7, 2) or not self.enabled("HUGETLBFS") or self.refused(sym):
+            return
+        self.prefer(sym)
+
     def x2apic(self):
         if not self.enabled("HYPERVISOR_GUEST") and (
             ("IOMMU_SUPPORT" in self.defined and not self.enabled("IOMMU_SUPPORT")) or not self.available("IRQ_REMAP")
@@ -6025,6 +6038,9 @@ class KernelConfig:
         if o.OPTIMIZATION_PROFILE != "none":
             # It needs BPF_SYSCALL, which an application can enable after the profile.
             self.prefer("BPF_JIT_ALWAYS_ON")
+        if o.OPTIMIZATION_PROFILE == "server":
+            # qemu can enable HUGETLBFS after the profile; HVO follows that result.
+            self.hvo()
         if o.OPTIMIZATION_PROFILE == "server" and self.enabled("MEMORY_FAILURE"):
             self.prefer("ACPI_APEI_MEMORY_FAILURE")
             if self.enabled("X86_MCE") and "RAS_CEC" in self.defined:

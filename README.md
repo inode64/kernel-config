@@ -265,6 +265,7 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
     Memory error recovery: `MEMORY_FAILURE` (and `ACPI_APEI_MEMORY_FAILURE` with APEI), so an uncorrectable error in a user page, such as a VM's RAM, kills its owner instead of panicking the host; `RAS_CEC` also soft-offlines pages with repeated corrected errors when `DEBUG_FS` is enabled, which Kconfig requires (`--all-optimizations` prunes it; rasdaemon can do that offlining instead). Both follow the final state of APEI and `DEBUG_FS`, including what an application profile such as `rasdaemon` turns on.
     THP defaults to `madvise`: QEMU marks guest RAM with `MADV_HUGEPAGE`, so virtual machines keep huge pages, while databases that ask for THP off are not forced into them.
     Shared memory follows the same rule on Linux 6.19+ (`TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE`): the internal shmem mount behind memfd, System V and shared anonymous memory, where QEMU places guest RAM it shares with vhost-user backends such as virtiofsd, allocates huge pages only for mappings that ask with `MADV_HUGEPAGE`. Older kernels only have the `shmem_enabled` sysfs knob for this.
+    From Linux 7.2, when `HUGETLBFS` is enabled, it turns `HUGETLB_PAGE_OPTIMIZE_VMEMMAP_DEFAULT_ON` on. That frees about 28 KiB of `struct page` memory per 2 MB hugepage. The profile does not enable HugeTLB just to get that saving; `--applications=qemu` is what turns `HUGETLBFS` on for a KVM host. `--disable-symbols=HUGETLB_PAGE_OPTIMIZE_VMEMMAP_DEFAULT_ON` still wins. Trees older than 7.2 keep the default off.
     It disables `RCU_NOCB_CPU_DEFAULT_ALL`. Offloading callbacks on every CPU adds a kthread per CPU and increases `call_rcu()` overhead and context-switch rates (`kernel/rcu/Kconfig` says to leave it off when unsure). Fedora and RHEL build `RCU_NOCB_CPU` but leave this option off, so `rcu_nocbs=` and `nohz_full=` still choose the CPUs. The profile does not request `RCU_NOCB_CPU`: it depends on `RCU_EXPERT` or `NO_HZ_FULL`, and `NO_HZ_FULL` selects it. An existing `RCU_EXPERT` baseline keeps its own value. `profiles/server-kvm-host.py` still disables `RCU_NOCB_CPU_DEFAULT_ALL` explicitly so a baseline from an older run, which enabled it, converges even when a trailing `--disable-symbols` replaces that list.
 
   - `desktop`
@@ -1313,7 +1314,7 @@ On every run, a tree older than Linux 7.2 gets
 treated as older. An explicit `--enable-symbols` request for it is reported as an
 unmet request (and rejected with `--strict`) instead of being applied. Listing it in
 `--protected-config-symbols` keeps an enabled value, but it is reported the same
-way. From 7.2 the baseline value is kept and the option can be requested.
+way. From 7.2 the baseline value is kept and the option can be requested. The `server` profile turns the default on from 7.2 when `HUGETLBFS` is already enabled, including when an application such as `qemu` enabled it during the same run. `desktop` and `realtime` leave it alone. `--disable-symbols=HUGETLB_PAGE_OPTIMIZE_VMEMMAP_DEFAULT_ON` still wins, and a tree older than 7.2 is still forced off.
 
 The reason is a bug in the 6.18 stable series. 6.18.51 brought in part of the HVO
 rework: it dropped the step that cleaned up the restored `struct page`s, but not

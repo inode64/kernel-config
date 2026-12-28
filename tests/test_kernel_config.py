@@ -2105,6 +2105,83 @@ config HID_LED
         self.assert_success(result)
         self.assertNotIn("only allowed from Linux 7.2", result.stderr)
 
+    def test_server_profile_defaults_hvo_on_from_7_2_when_hugetlbfs_is_on(self):
+        sym = "HUGETLB_PAGE_OPTIMIZE_VMEMMAP_DEFAULT_ON"
+        self.add_symbols("HUGETLBFS", sym)
+        self.set_baseline_symbols(HUGETLBFS="y", **{sym: "n"})
+        self.write_tree_version(7, 2)
+        result = self.run_script("--strict", "--optimization-profile=server")
+        self.assert_success(result)
+        self.assert_symbol(sym, "y")
+        self.assertIn(f"Enabling: CONFIG_{sym}", result.stdout)
+        for profile in ("desktop", "realtime"):
+            with self.subTest(profile=profile):
+                self.config.write_text(self.baseline)
+                result = self.run_script("--strict", f"--optimization-profile={profile}")
+                self.assert_success(result)
+                self.assert_symbol(sym, "n")
+                self.assertNotIn(f"Enabling: CONFIG_{sym}", result.stdout)
+        self.config.write_text(self.baseline)
+        result = self.run_script("--strict", "--optimization-profile=server", f"--disable-symbols={sym}")
+        self.assert_success(result)
+        self.assert_symbol(sym, "n")
+        self.assertNotIn(f"Enabling: CONFIG_{sym}", result.stdout)
+        enabled = self.baseline
+        self.set_baseline_symbols(**{sym: "y"})
+        for version in (None, (6, 18), (7, 1)):
+            with self.subTest(version=version):
+                self.config.write_text(self.baseline)
+                if version:
+                    self.write_tree_version(*version)
+                else:
+                    (self.tree / "Makefile").write_text("# test fixture\n")
+                result = self.run_script("--strict", "--optimization-profile=server")
+                self.assert_success(result)
+                self.assert_symbol(sym, "n")
+                self.assertIn("Disabling HVO by default", result.stdout)
+                self.assertNotIn(f"Enabling: CONFIG_{sym}", result.stdout)
+        self.baseline = enabled
+        self.config.write_text(enabled)
+        self.set_baseline_symbols(HUGETLBFS="n", **{sym: "n"})
+        self.write_tree_version(7, 2)
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
+        self.assert_symbol("HUGETLBFS", "n")
+        self.assert_symbol(sym, "n")
+        self.config.write_text(self.baseline)
+        result = self.run_script("--strict", "--applications=qemu")
+        self.assert_success(result)
+        self.assert_symbol("HUGETLBFS", "y")
+        self.assert_symbol(sym, "n")
+        self.config.write_text(self.baseline)
+        result = self.run_script("--strict", "--optimization-profile=server", "--applications=qemu")
+        self.assert_success(result)
+        self.assert_symbol("HUGETLBFS", "y")
+        self.assert_symbol(sym, "y")
+
+    def test_server_hvo_stays_off_when_its_dependency_is_off(self):
+        sym = "HUGETLB_PAGE_OPTIMIZE_VMEMMAP_DEFAULT_ON"
+        parent = "HUGETLB_PAGE_OPTIMIZE_VMEMMAP"
+        self.add_kconfig(f"""
+            config HUGETLBFS
+            \tbool "HugeTLB file system support"
+            config {parent}
+            \tbool
+            config {sym}
+            \tbool "HugeTLB Vmemmap Optimization (HVO) defaults to on"
+            \tdepends on {parent}
+        """)
+        self.set_baseline_symbols(HUGETLBFS="y", **{parent: "n", sym: "n"})
+        self.write_tree_version(7, 2)
+        result = self.run_script("--strict", "--optimization-profile=server")
+        self.assert_success(result)
+        self.assert_symbol(sym, "n")
+        self.assertNotIn(f"Enabling: CONFIG_{sym}", result.stdout)
+        self.config.write_text(self.baseline)
+        self.set_baseline_symbols(**{parent: "y"})
+        result = self.run_script("--strict", "--optimization-profile=server")
+        self.assert_success(result)
+        self.assert_symbol(sym, "y")
+
     def test_xfs_features_follow_the_mounts_of_the_live_native_host(self):
         features = {"XFS_SUPPORT_V4": "y", "XFS_SUPPORT_ASCII_CI": "y"}
         self.add_symbols(*features)
