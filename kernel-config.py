@@ -3514,7 +3514,7 @@ def condition_holds(expr, values):
 
 
 def reverse_dependency(prop, keyword):
-    """(symbol, condition or None) of a select line, or None when it is not one."""
+    """(symbol, condition or None) of a select or imply line, or None when it is not one."""
     body = prop.split("#", 1)[0].strip()
     match = re.fullmatch(rf"{keyword}\s+(\w+)(?:\s+if\s+(\S(?:.*\S)?))?", body)
     if not match:
@@ -3932,8 +3932,10 @@ class KernelConfig:
         self.types: dict[str, str] = {}
         self.prompts: defaultdict[str, list[str]] = defaultdict(list)
         self.depends: defaultdict[str, list[str]] = defaultdict(list)
-        # Each selected symbol maps to (selector, condition or None).
+        # Each symbol maps to (origin, condition or None). imply is weaker than
+        # select: a prompt can still turn the symbol off, so it is not a reason to keep it.
         self.selectors: defaultdict[str, list[tuple[str, str | None]]] = defaultdict(list)
+        self.implies: defaultdict[str, list[tuple[str, str | None]]] = defaultdict(list)
         self.prune_groups: defaultdict[str, set[str]] = defaultdict(set)
         self.patterns = {name: rule for name, rule in PRUNE_PATTERNS.items() if getattr(options, "PRUNE_" + name)}
         self.vendor_symbols: defaultdict[str, set[str]] = defaultdict(set)
@@ -3975,8 +3977,11 @@ class KernelConfig:
                     self.types[sym] = block["type"]
                 for _, prop in block["properties"]:
                     selected = reverse_dependency(prop, "select")
+                    implied = reverse_dependency(prop, "imply")
                     if selected:
                         self.selectors[selected[0]].append((sym, selected[1]))
+                    elif implied:
+                        self.implies[implied[0]].append((sym, implied[1]))
                     elif prop.startswith("depends on "):
                         self.depends[sym].append(prop[11:].split("#")[0].strip())
                     elif re.match(r"(bool|tristate|string|int|hex|prompt)\s", prop):
@@ -3998,9 +4003,15 @@ class KernelConfig:
                 continue
             hint = ""
             if wanted == "n":
+                parts = []
                 active = [f"{s}={self.value(s)}" for s in self.selectors_of(sym, enabled=True)]
+                implied = [f"{s}={self.value(s)}" for s in self.selectors_of(sym, enabled=True, table=self.implies)]
                 if active:
-                    hint = "; selected by: " + ", ".join(active)
+                    parts.append("selected by: " + ", ".join(active))
+                if implied:
+                    parts.append("implied by: " + ", ".join(implied))
+                if parts:
+                    hint = "; " + "; ".join(parts)
             else:
                 for expr in self.depends[sym]:
                     unmet = unmet_terms(expr, self.values)
@@ -4592,14 +4603,16 @@ class KernelConfig:
                 return True
         return False
 
-    def selectors_of(self, sym, *, enabled):
+    def selectors_of(self, sym, *, enabled, table=None):
         """Symbols that select sym. `enabled` keeps only those that are not off.
 
         A select whose condition is provably off does not count. One that cannot
-        be evaluated still does.
+        be evaluated still does. `table` is the imply list when naming an unmet
+        disable; imply does not keep a prune, because a prompt can still turn
+        the symbol off.
         """
         seen = set()
-        for name, cond in self.selectors[sym]:
+        for name, cond in (self.selectors if table is None else table)[sym]:
             if name in seen or (enabled and self.value(name) == "n") or not condition_holds(cond, self.values):
                 continue
             seen.add(name)

@@ -37,6 +37,15 @@ class SnapshotTests(unittest.TestCase):
     def discover(self, snapshot, category, arch="x86"):
         return metadata(snapshot, arch).prune_groups[category.upper()]
 
+    def test_an_imply_is_not_stored_as_a_select(self):
+        for snapshot in SNAPSHOTS:
+            with self.subTest(version=snapshot.name):
+                config = metadata(snapshot, "x86")
+                self.assertIn(("HARDLOCKUP_DETECTOR", None), config.implies["HARDLOCKUP_DETECTOR_PERF"])
+                names = {name for name, _ in config.selectors["HARDLOCKUP_DETECTOR_PERF"]}
+                self.assertNotIn("HARDLOCKUP_DETECTOR", names)
+                self.assertIn(("HARDLOCKUP_DETECTOR", None), config.selectors["LOCKUP_DETECTOR"])
+
     def test_a_conditional_select_keeps_its_condition(self):
         for snapshot in SNAPSHOTS:
             with self.subTest(version=snapshot.name):

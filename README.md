@@ -1247,6 +1247,8 @@ creating a backup or replacing the original config, including normal runs.
 
 A symbol the script disabled that disappears from the config after `make olddefconfig`
 (because its dependency was also disabled) counts as satisfied, not as a mismatch.
+An unmet disable names the enabled options that `select` the symbol and those that
+`imply` it. An `imply` does not keep the symbol during pruning: a prompt can still turn it off.
 
 If `PRUNE_UNUSED_MODULES` is enabled, the script temporarily probes unloaded modules and then restores the loaded-module set back to its initial state before continuing. Protected symbols and those of the explicit lists are not probed.
 Restoration is attempted even if loading a module fails, up to three times; if the set still differs, the script aborts without saving the configuration. `--dry-run` skips active probes entirely. They are also skipped when the loaded modules cannot be read.

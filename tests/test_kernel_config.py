@@ -2295,6 +2295,61 @@ config HID_LED
                 self.assert_symbol("MPLS", "y" if kept else "n")
                 self.assert_symbol("TIPC", "n")
 
+    def test_an_imply_does_not_keep_a_pruned_symbol(self):
+        self.add_kconfig("""
+            config OPENVSWITCH
+            \ttristate "Open vSwitch"
+            \timply MPLS if UNUSED
+            config UNUSED
+            \tbool "Unused"
+            config MPLS
+            \tbool "MultiProtocol Label Switching"
+            config TIPC
+            \ttristate "The TIPC Protocol"
+        """)
+        self.set_baseline_symbols(OPENVSWITCH="m", UNUSED="y", MPLS="y", TIPC="m")
+        result = self.run_script("--strict", "--prune-unused-net")
+        self.assert_success(result)
+        self.assertNotIn("Retaining CONFIG_MPLS", result.stdout)
+        self.assert_symbol("MPLS", "n")
+        self.assert_symbol("TIPC", "n")
+
+    def test_an_unmet_disable_names_an_imply_whose_condition_holds(self):
+        self.add_kconfig("""
+            config PARENT
+            \tbool "Parent"
+            \timply CHILD if NEED
+            \tselect OTHER
+            config NEED
+            \tbool "Need"
+            config CHILD
+            \tbool "Child"
+            config OTHER
+            \tbool "Other"
+        """)
+        config = kernel_config.KernelConfig(self.tree, self.config, kernel_config.Options(), set())
+        config.load_metadata()
+        config.before = {}
+        config.protected = set()
+        config.values = {"PARENT": "y", "NEED": "y", "CHILD": "y", "OTHER": "y"}
+        config.requests = {"CHILD": "n", "OTHER": "n"}
+        buffer = io.StringIO()
+        with contextlib.redirect_stderr(buffer):
+            config.verify()
+        text = buffer.getvalue()
+        child = next(line for line in text.splitlines() if "CONFIG_CHILD" in line)
+        other = next(line for line in text.splitlines() if "CONFIG_OTHER" in line)
+        self.assertIn("implied by: PARENT=y", child)
+        self.assertNotIn("selected by", child)
+        self.assertIn("selected by: PARENT=y", other)
+        self.assertNotIn("implied by", other)
+        config.values["NEED"] = "n"
+        buffer = io.StringIO()
+        with contextlib.redirect_stderr(buffer):
+            config.verify()
+        child = next(line for line in buffer.getvalue().splitlines() if "CONFIG_CHILD" in line)
+        self.assertNotIn("implied by", child)
+
     def test_a_select_whose_condition_cannot_be_decided_still_keeps_the_symbol(self):
         self.add_kconfig("""
             config OPENVSWITCH
