@@ -4,9 +4,9 @@ All notable changes to kernel-config are documented in this file. The format fol
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.0.0] - 2026-12-29
 
-This will be the first published version. `kernel-config.py` is one Python file that:
+The first published version. `kernel-config.py` is one Python file that:
 
 - removes debugging, tests, old hardware and protocols, radios and other groups of options from the `.config` of a
   Linux kernel, each with its own option
@@ -17,3 +17,5 @@ This will be the first published version. `kernel-config.py` is one Python file 
   saves nothing then
 - shows the changes without saving them with `--dry-run`, and otherwise keeps a backup and replaces the file in one step
 - inspects the initramfs and its builder for a compression that the new kernel could not read
+
+[1.0.0]: https://github.com/inode64/kernel-config/releases/tag/v1.0.0
