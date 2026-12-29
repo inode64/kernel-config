@@ -1,11 +1,75 @@
 # kernel-config
 
-`kernel-config.py` prunes and tunes an existing Linux kernel `.config`. It includes the hardware detectors, initramfs inspector and Kconfig audit in one executable file. Copy just this file to the target and run it with Python 3.11 or newer.
+**Trim and tune the `.config` of a Linux kernel, and know what Kconfig refused before the file changes.**
+
+A distribution configures one kernel for every computer, with floppy drives, PCMCIA cards and the drivers of several
+hypervisors. Trimming it by hand is treacherous: if another option needs the one that you turned off,
+`make olddefconfig` turns it on again without a word. kernel-config turns off whole groups of options, sets the
+defaults of a server or a desktop, and says which of its requests Kconfig refused, and why.
+
+It works on a copy of the `.config`, checks the result of `make olddefconfig`, and only then saves a backup and
+replaces the file in one step; with `--strict`, one refused request is enough to leave the file alone.
+
+![A terminal session: a dry run with the server profile passes the validation and turns off 192 options of the Debian
+kernel, such as the floppy, PCMCIA, amateur radio and Hyper-V drivers. A second run that asks to turn off the TPM is
+refused, because the IMA option selects it](assets/demo.svg)
+
+In this session, in a QEMU virtual machine with Debian 13 and the configuration of its 6.12.122 kernel, the options of
+the quick start turn off 192 of the 6702 options that were on. Then we ask to turn off the TPM, which this machine does
+not have. Kconfig would turn it on again in silence, because IMA selects it: kernel-config says so and stops.
+
+It works by groups and by what the machine shows, so most of the drivers stay. `--all-optimizations`, the widest
+preset, turns off 482 options of the same configuration.
+
+## Quick start
+
+On Debian 13, as your own user. kernel-config is one Python file that uses only the standard library, and the kernel
+sources take 1.7 GB:
 
 ```bash
-python3 kernel-config.py --check /usr/src/linux
-python3 kernel-config.py --dry-run --strict --optimization-profile=server /usr/src/linux
+sudo apt install linux-source dwarves curl    # dwarves keeps the BTF data that the configuration of Debian asks for
+curl -fLO https://github.com/inode64/kernel-config/releases/latest/download/kernel-config.py
+tar -xf /usr/src/linux-source-6.12.tar.xz
+cp /boot/config-$(uname -r) linux-source-6.12/.config
 ```
+
+See what would change for a server. This does not touch the `.config`, and the list is at the end of `plan.txt`:
+
+```bash
+python3 kernel-config.py --dry-run --strict --initramfs-generator=none --optimization-profile=server \
+  --host-type=auto --prune-old-hw --prune-radios linux-source-6.12 > plan.txt
+less plan.txt
+```
+
+To apply it, repeat the command without `--dry-run`:
+
+```bash
+python3 kernel-config.py --strict --initramfs-generator=none --optimization-profile=server \
+  --host-type=auto --prune-old-hw --prune-radios linux-source-6.12
+```
+
+It ends with the name of the backup and the `diff` command that shows the changes. To go back, restore that backup, by
+its name if there is more than one:
+
+```bash
+cp linux-source-6.12/.config.bak.* linux-source-6.12/.config
+```
+
+Then build and install the kernel as you always do, and keep the current one in the boot menu until the new one has
+started: kernel-config checks the configuration, not that the kernel boots.
+
+`--initramfs-generator=none` skips the check of the initramfs, which knows genkernel and ugrd but not the builder of
+Debian. On other distributions, use the sources of Linux 6.12 or later that you build, with their `.config`: see the
+[requirements](#requirements). There are more [examples](#examples) for desktops, virtualization hosts and file
+servers, and [Output and Safety](#output-and-safety) tells what the script writes and when.
+
+The kernels of the production servers that its author maintains are configured with it. The [changelog](CHANGELOG.md)
+tells what each version changes, and [SECURITY.md](SECURITY.md) how to report a vulnerability in private. To check the
+installed packages before you build a kernel, see [glus doctor](https://github.com/inode64/glus).
+
+## What It Does
+
+The script works on an existing kernel source tree and `.config` file. It includes the hardware detectors, initramfs inspector and Kconfig audit in one executable file.
 
 It is designed for people who already build custom kernels and want a repeatable way to:
 
@@ -14,19 +78,6 @@ It is designed for people who already build custom kernels and want a repeatable
 - keep only the CPU, GPU, firmware, and platform support they actually need
 - enable kernel features commonly required by specific applications
 - auto-detect some host characteristics and translate them into kernel config changes
-
-The script edits a temporary copy of an existing kernel configuration using `scripts/config`, runs `make olddefconfig`, and verifies the result. Only then does it create a unique timestamped backup and atomically replace the target config. A failed command or strict validation leaves the original config intact.
-
-It also supports a dry run mode that applies all changes to a temporary copy, ends with the list of config symbols that would change and leaves the real `.config` untouched.
-
-[Quick start](#quick-start) · [Examples](#examples) · [Output and safety](#output-and-safety)
-
-For a separate check of installed packages before rebuilding the kernel, see
-[glus doctor](https://github.com/inode64/glus).
-
-## What It Does
-
-The script works on an existing kernel source tree and `.config` file.
 
 High-level flow:
 
@@ -59,23 +110,6 @@ Some auto-detection features use host tools if available:
 - `findmnt` and `xfs_info` for the features of the mounted XFS filesystems
 - `rasdaemon --version` for the symbols of the `rasdaemon` application profile
 - `lsmod`, `modinfo` and `modprobe` for `PRUNE_UNUSED_MODULES`
-
-## Quick Start
-
-```bash
-./kernel-config.py --dry-run /usr/src/linux
-./kernel-config.py /usr/src/linux
-make -C /usr/src/linux -j"$(nproc)"
-```
-
-You can also point to a specific config file:
-
-```bash
-./kernel-config.py --kernel-srcdir /usr/src/linux --config-file /usr/src/linux/.config
-```
-
-Relative config paths are resolved from the kernel source directory, so `.config`
-means `<kernel-source>/.config`.
 
 ## Usage
 

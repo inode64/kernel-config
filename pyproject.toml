@@ -1,6 +1,6 @@
 [project]
 name = "kernel-config"
-# Never published nor installed: the scripts are copied to the target and run there.
+# Not a Python package, so it has no version here: a release attaches kernel-config.py, which is copied and run.
 version = "0"
 description = "Prune and tune an existing Linux kernel .config and verify the result with olddefconfig"
 readme = "README.md"

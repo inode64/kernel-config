@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 842 462" width="842" height="462" role="img" aria-label="kernel-config: what a server can drop, and what Kconfig refuses">
+<style>
+text { font: 14px ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; fill: #d5dbe3; white-space: pre }
+.l { animation: show .01s both }
+@keyframes show { from { opacity: 0 } to { opacity: 1 } }
+@media (prefers-reduced-motion: reduce) { .l { animation: none } }
+</style>
+<rect width="842" height="462" rx="10" fill="#161b22"/>
+<circle cx="22" cy="20" r="5.5" fill="#ff6159"/><circle cx="41" cy="20" r="5.5" fill="#ffbd2e"/><circle cx="60" cy="20" r="5.5" fill="#28c941"/>
+<text x="421" y="25" text-anchor="middle" fill="#9aa5b4" style="font-size:12px">kernel-config: what a server can drop, and what Kconfig refuses</text>
+<text class="l" y="58" style="animation-delay:0.40s"><tspan x="18.0" textLength="8.4" fill="#7ee2a0" font-weight="600">$</tspan><tspan x="34.8" textLength="789.6" fill="#ffffff" font-weight="600">python3 kernel-config.py --dry-run --strict --initramfs-generator=none --optimization-profile=</tspan></text>
+<text class="l" y="78" style="animation-delay:0.90s"><tspan x="18.0" textLength="688.8" fill="#ffffff" font-weight="600">server --host-type=auto --prune-old-hw --prune-radios linux-source-6.12 &gt; plan.txt</tspan></text>
+<text class="l" y="98" style="animation-delay:1.80s"><tspan x="18.0" textLength="8.4" fill="#7ee2a0" font-weight="600">$</tspan><tspan x="34.8" textLength="319.2" fill="#ffffff" font-weight="600">grep -E &#x27;Validation|Original&#x27; plan.txt</tspan></text>
+<text class="l" y="118" style="animation-delay:2.39s"><tspan x="18.0" textLength="537.6">==&gt; Validation passed: 163 requested CONFIG values are effective</tspan></text>
+<text class="l" y="138" style="animation-delay:2.48s"><tspan x="18.0" textLength="722.4">Dry-run complete. Original config was not modified; active module probes were skipped.</tspan></text>
+<text class="l" y="158" style="animation-delay:3.38s"><tspan x="18.0" textLength="8.4" fill="#7ee2a0" font-weight="600">$</tspan><tspan x="34.8" textLength="210.0" fill="#ffffff" font-weight="600">grep -c &#x27; -&gt; n$&#x27; plan.txt</tspan></text>
+<text class="l" y="178" style="animation-delay:3.97s"><tspan x="18.0" textLength="25.2">192</tspan></text>
+<text class="l" y="198" style="animation-delay:4.87s"><tspan x="18.0" textLength="8.4" fill="#7ee2a0" font-weight="600">$</tspan><tspan x="34.8" textLength="789.6" fill="#ffffff" font-weight="600">grep -E &#x27;CONFIG_(BLK_DEV_FD|HAMRADIO|HYPERV_NET|HZ|PCMCIA|VMXNET3|ZSWAP_DEFAULT_ON):&#x27; plan.txt</tspan></text>
+<text class="l" y="218" style="animation-delay:5.46s"><tspan x="34.8" textLength="210.0">CONFIG_BLK_DEV_FD: m -&gt; n</tspan></text>
+<text class="l" y="238" style="animation-delay:5.55s"><tspan x="34.8" textLength="193.2">CONFIG_HAMRADIO: y -&gt; n</tspan></text>
+<text class="l" y="258" style="animation-delay:5.64s"><tspan x="34.8" textLength="210.0">CONFIG_HYPERV_NET: m -&gt; n</tspan></text>
+<text class="l" y="278" style="animation-delay:5.73s"><tspan x="34.8" textLength="176.4">CONFIG_HZ: 250 -&gt; 100</tspan></text>
+<text class="l" y="298" style="animation-delay:5.82s"><tspan x="34.8" textLength="176.4">CONFIG_PCMCIA: m -&gt; n</tspan></text>
+<text class="l" y="318" style="animation-delay:5.91s"><tspan x="34.8" textLength="184.8">CONFIG_VMXNET3: m -&gt; n</tspan></text>
+<text class="l" y="338" style="animation-delay:6.00s"><tspan x="34.8" textLength="260.4">CONFIG_ZSWAP_DEFAULT_ON: n -&gt; y</tspan></text>
+<text class="l" y="358" style="animation-delay:6.90s"><tspan x="18.0" textLength="8.4" fill="#7ee2a0" font-weight="600">$</tspan><tspan x="34.8" textLength="789.6" fill="#ffffff" font-weight="600">python3 kernel-config.py --dry-run --strict --disable-symbols=TCG_TPM linux-source-6.12 &gt; /dev</tspan></text>
+<text class="l" y="378" style="animation-delay:7.40s"><tspan x="18.0" textLength="42.0" fill="#ffffff" font-weight="600">/null</tspan></text>
+<text class="l" y="398" style="animation-delay:7.49s"><tspan x="18.0" textLength="798.0">Unmet request: CONFIG_TCG_TPM requested=n final=y (check Kconfig dependencies/choices; selected</tspan></text>
+<text class="l" y="418" style="animation-delay:7.58s"><tspan x="18.0" textLength="84.0">by: IMA=y)</tspan></text>
+<text class="l" y="438" style="animation-delay:7.67s"><tspan x="18.0" textLength="638.4">Error: Strict validation failed (1 issues); original config was not modified</tspan></text>
+</svg>

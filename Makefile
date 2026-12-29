@@ -9,7 +9,7 @@ UV ?= uv
 # stops when the lock file no longer matches pyproject.toml.
 RUN := $(UV) run --locked
 
-.PHONY: check check-static fmt fmt-check lint types lint-workflows yaml markdown privacy-check test test-integration tools
+.PHONY: check check-static fmt fmt-check lint types lint-workflows yaml markdown privacy-check test test-integration release tools
 
 check: check-static test
 
@@ -55,6 +55,20 @@ test-integration:
 	@test -f "$(KERNEL_TEST_SRCDIR)/.config" || \
 		{ echo "set KERNEL_TEST_SRCDIR to a kernel tree with a .config" >&2; exit 2; }
 	KERNEL_TEST_SRCDIR="$(KERNEL_TEST_SRCDIR)" $(RUN) pytest -n auto tests/test_kernel_integration.py
+
+# Installing the program is copying one file, so a release is that file and its checksum. It comes from the tag or
+# commit that VERSION names and never from the checkout, whose changes could be published by mistake.
+release:
+	@case "$(VERSION)" in \
+		''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9._+-]*) \
+			echo 'VERSION must name a tag or a commit with letters, digits, dots, _, + or -.' >&2; \
+			exit 2 ;; \
+		esac
+	rm -rf bin/release
+	mkdir -p bin/release
+	git show "$(VERSION):kernel-config.py" >bin/release/kernel-config.py
+	chmod 0755 bin/release/kernel-config.py
+	cd bin/release && sha256sum kernel-config.py >SHA256SUMS
 
 tools:
 	$(UV) sync --locked

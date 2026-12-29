@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.release.id }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/check.yml
+
+  publish:
+    name: Attach the script and its checksum
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Take the script from the released commit
+        shell: bash
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]]; then
+            echo "Release tags must start with a letter or digit and use only letters, digits, dots, _, + or -." >&2
+            exit 1
+          fi
+          # The checkout has the commit of the tag, not the tag itself.
+          make release VERSION="$GITHUB_SHA"
+      - name: Verify the script and the checksum
+        run: |
+          cd bin/release
+          sha256sum --check SHA256SUMS
+          ./kernel-config.py --help
+      - name: Attach the assets to the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$RELEASE_TAG" bin/release/kernel-config.py bin/release/SHA256SUMS
