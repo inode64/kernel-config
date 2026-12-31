@@ -3091,6 +3091,14 @@ config HID_LED
         self.assert_symbol("FUSE_IO_URING", "n")
         self.assert_symbol("PCIE_TPH", "n")
 
+    def test_prune_debug_trace_disables_hotpath_developer_stats(self):
+        self.add_symbols("IP_FIB_TRIE_STATS", "XFRM_STATISTICS", "BTRFS_ASSERT")
+        self.set_baseline_symbols(IP_FIB_TRIE_STATS="y", XFRM_STATISTICS="y", BTRFS_ASSERT="y")
+        self.assert_success(self.run_script("--strict", "--prune-debug-trace"))
+        self.assert_symbol("IP_FIB_TRIE_STATS", "n")
+        self.assert_symbol("XFRM_STATISTICS", "n")
+        self.assert_symbol("BTRFS_ASSERT", "n")
+
     def test_server_profile_selects_the_aspm_performance_policy(self):
         self.add_kconfig("""
             config PCI
