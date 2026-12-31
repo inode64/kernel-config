@@ -409,8 +409,9 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
     `pclmulqdq`, `ssse3` and `sse4_2` similarly enable
     `CRYPTO_GHASH_CLMUL_NI_INTEL`, `CRYPTO_POLYVAL_CLMUL_NI`,
     `CRYPTO_SHA1_SSSE3`, `CRYPTO_SHA256_SSSE3`, `CRYPTO_SHA512_SSSE3`,
-    `CRYPTO_CRC32C_INTEL` and `CRYPTO_CRCT10DIF_PCLMUL` only when the
-    corresponding base algorithm is already enabled. See the [upstream migration notes](https://github.com/torvalds/linux/blob/master/arch/x86/crypto/Kconfig).
+    `CRYPTO_CRC32C_INTEL`, `CRYPTO_CRC32_PCLMUL` and `CRYPTO_CRCT10DIF_PCLMUL`
+    only when the corresponding base algorithm is already enabled. See the
+    [upstream migration notes](https://github.com/torvalds/linux/blob/master/arch/x86/crypto/Kconfig).
   - **CPU facilities:** `x2apic` enables `X86_X2APIC` when the APIC/remapping or
     guest dependencies hold (enabling `IRQ_REMAP` when `HYPERVISOR_GUEST` is off,
     `IOMMU_SUPPORT` is on and neither option is disabled or protected); `fred` enables `X86_FRED`; `hfi`
@@ -1325,7 +1326,7 @@ removed later:
 | Symbol | Last version | Replacement / note |
 | --- | --- | --- |
 | `CRC32_SLICEBY8`, `CRC32_SLICEBY4`, `CRC32_SARWATE`, `CRC32_BIT` | 6.13 | `CRC_OPTIMIZATIONS` |
-| `CRYPTO_CRC32C_INTEL`, `CRYPTO_CRCT10DIF_PCLMUL` | 6.13 | `CRC_OPTIMIZATIONS` |
+| `CRYPTO_CRC32C_INTEL`, `CRYPTO_CRC32_PCLMUL`, `CRYPTO_CRCT10DIF_PCLMUL` | 6.13 | `CRC_OPTIMIZATIONS` |
 | `LIBCRC32C` | 6.14 | `CRC32`, promptless and selected by `CEPH_LIB` |
 | `SCHED_DEBUG` | 6.14 | always on since 6.15 |
 | `USELIB` | 6.15 | none (syscall removed) |

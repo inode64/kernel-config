@@ -6285,6 +6285,7 @@ class KernelConfig:
             ("CRYPTO_SHA256_SSSE3", "ssse3", "CRYPTO_SHA256"),
             ("CRYPTO_SHA512_SSSE3", "ssse3", "CRYPTO_SHA512"),
             ("CRYPTO_CRC32C_INTEL", "sse4_2", "CRYPTO_CRC32C"),
+            ("CRYPTO_CRC32_PCLMUL", "pclmulqdq", "CRYPTO_CRC32"),
             ("CRYPTO_CRCT10DIF_PCLMUL", "pclmulqdq", "CRC_T10DIF"),
         ):
             if sym in self.protected or sym in blocked or sym not in self.defined:

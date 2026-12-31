@@ -5777,11 +5777,18 @@ config HID_LED
             "CRYPTO_GHASH",
             "CRYPTO_SHA256",
             "CRYPTO_CRC32C",
+            "CRYPTO_CRC32",
             "X86_UMIP",
             "X86_INTEL_MEMORY_PROTECTION_KEYS",
             "X86_USER_SHADOW_STACK",
         )
-        self.add_symbols("CRYPTO_GHASH_CLMUL_NI_INTEL", "CRYPTO_SHA256_SSSE3", "CRYPTO_CRC32C_INTEL", kind="tristate")
+        drivers = (
+            "CRYPTO_GHASH_CLMUL_NI_INTEL",
+            "CRYPTO_SHA256_SSSE3",
+            "CRYPTO_CRC32C_INTEL",
+            "CRYPTO_CRC32_PCLMUL",
+        )
+        self.add_symbols(*drivers, kind="tristate")
         self.add_kconfig("""
             config X86_INTEL_MEMORY_PROTECTION_KEYS
             \tbool "Memory Protection Keys"
@@ -5812,12 +5819,11 @@ config HID_LED
             CRYPTO_GHASH="y",
             CRYPTO_SHA256="y",
             CRYPTO_CRC32C="y",
+            CRYPTO_CRC32="y",
             X86_UMIP="n",
             X86_INTEL_MEMORY_PROTECTION_KEYS="n",
             X86_USER_SHADOW_STACK="n",
-            CRYPTO_GHASH_CLMUL_NI_INTEL="n",
-            CRYPTO_SHA256_SSSE3="n",
-            CRYPTO_CRC32C_INTEL="n",
+            **dict.fromkeys(drivers, "n"),
         )
         self.set_baseline_symbols(**base)
         result = self.run_script("--strict", "--native-cpu=auto", env=env)
@@ -5831,8 +5837,12 @@ config HID_LED
             "X86_USER_SHADOW_STACK",
         ):
             self.assert_symbol(sym, "y")
-        for sym in ("CRYPTO_GHASH_CLMUL_NI_INTEL", "CRYPTO_SHA256_SSSE3", "CRYPTO_CRC32C_INTEL"):
+        for sym in drivers:
             self.assert_symbol(sym, "m")
+        # The driver only speeds up the crypto API algorithm, so it is not requested without it.
+        self.set_baseline_symbols(**base | {"CRYPTO_CRC32": "n"})
+        self.assert_success(self.run_script("--strict", "--native-cpu=auto", env=env))
+        self.assert_symbol("CRYPTO_CRC32_PCLMUL", "n")
         self.set_baseline_symbols(**base)
         self.assert_success(self.run_script("--strict", "--prune-hardening", "--native-cpu=auto", env=env))
         self.assert_symbol("X86_INTEL_MEMORY_PROTECTION_KEYS", "n")
