@@ -6188,7 +6188,7 @@ class KernelConfig:
             self.prefer("X86_FRED")
         if (
             self.has_flag("hfi")
-            and self.vendor == "intel"
+            and self.vendor == self.target_vendor == "intel"
             and self.enabled("THERMAL")
             and "INTEL_HFI_THERMAL" not in blocked
         ):

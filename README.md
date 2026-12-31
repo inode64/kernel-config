@@ -414,7 +414,8 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
     guest dependencies hold; `fred` enables `X86_FRED`; `hfi`
     on Intel CPUs enables `INTEL_HFI_THERMAL` when `THERMAL` and its networking
     and thermal-vector dependencies are enabled. Disabling `THERMAL_NETLINK`
-    or protecting it while off skips HFI. `mce` together with `mca`
+    or protecting it while off skips HFI, as does targeting AMD with
+    `--cpu-vendor-filter=amd`. `mce` together with `mca`
     enables machine-check handling and the detected Intel/AMD MCE extension; and
     (unless `PRUNE_HARDENING` is active) `umip`, `pku` and `user_shstk` enable
     `X86_UMIP` (when visible), `X86_INTEL_MEMORY_PROTECTION_KEYS` and

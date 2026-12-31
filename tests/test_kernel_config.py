@@ -4558,6 +4558,11 @@ config HID_LED
             "X86_INTEL_PSTATE",
         ):
             self.assert_symbol(sym, "y")
+        # Without EXPERT the AMD filter cannot turn CPU_SUP_INTEL off.
+        self.config.write_bytes(original)
+        self.assert_success(self.run_script(*args, "--cpu-vendor-filter=amd", env=env))
+        self.assert_symbol("CPU_SUP_INTEL", "y")
+        self.assert_symbol("INTEL_HFI_THERMAL", "n")
         self.config.write_bytes(original)
         self.assert_success(
             self.run_script(
