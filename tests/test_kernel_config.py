@@ -2937,8 +2937,11 @@ config HID_LED
             \tbool
             config IOMMU_SUPPORT
             \tbool "IOMMU Hardware Support"
+            config PCI_MSI
+            \tbool "Message Signaled Interrupts"
             config IRQ_REMAP
             \tbool "Support for Interrupt Remapping"
+            \tdepends on PCI_MSI
             config HYPERVISOR_GUEST
             \tbool "Linux guest support"
             config PARAVIRT
@@ -2949,18 +2952,33 @@ config HID_LED
             \tbool "x2APIC interrupt controller architecture support"
             \tdepends on X86_LOCAL_APIC && X86_64 && (IRQ_REMAP || HYPERVISOR_GUEST)
         """)
-        # Bare-metal with IOMMU+IRQ_REMAP enables X86_X2APIC under a profile.
+        # Bare-metal with IOMMU enables IRQ_REMAP and X86_X2APIC even when IRQ_REMAP starts off.
         self.set_baseline_symbols(
             X86="y",
             X86_64="y",
             X86_LOCAL_APIC="y",
             IOMMU_SUPPORT="y",
-            IRQ_REMAP="y",
+            PCI_MSI="y",
+            IRQ_REMAP="n",
             HYPERVISOR_GUEST="n",
             X86_X2APIC="n",
         )
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
+        self.assert_symbol("IRQ_REMAP", "y")
         self.assert_symbol("X86_X2APIC", "y")
+        for option in (
+            "--disable-symbols=IOMMU_SUPPORT",
+            "--disable-symbols=PCI_MSI",
+            "--disable-symbols=IRQ_REMAP",
+            "--protected-config-symbols=IRQ_REMAP",
+            "--disable-symbols=X86_X2APIC",
+            "--protected-config-symbols=X86_X2APIC",
+        ):
+            with self.subTest(option=option):
+                self.config.write_text(self.baseline)
+                self.assert_success(self.run_script("--strict", "--optimization-profile=server", option))
+                self.assert_symbol("IRQ_REMAP", "n")
+                self.assert_symbol("X86_X2APIC", "n")
         # Turning off IOMMU on bare metal must not request X86_X2APIC.
         self.config.write_text(self.baseline)
         self.assert_success(

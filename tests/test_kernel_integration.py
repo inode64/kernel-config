@@ -1621,9 +1621,18 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_values(X86_POSTED_MSI="n")
 
     def test_real_x86_x2apic_respects_iommu_and_baremetal_or_guest(self):
-        self.prepare_baseline(IOMMU_SUPPORT="y", IRQ_REMAP="y", X86_X2APIC="n")
+        # AMD_IOMMU would select PCI_MSI even when explicitly disabled.
+        self.prepare_baseline(IOMMU_SUPPORT="y", AMD_IOMMU="n", IRQ_REMAP="n", HYPERVISOR_GUEST="n", X86_X2APIC="n")
+        baseline = self.config.read_bytes()
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
-        self.assert_values(X86_X2APIC="y")
+        self.assert_values(IRQ_REMAP="y", X86_X2APIC="y")
+        for sym in ("IOMMU_SUPPORT", "PCI_MSI"):
+            with self.subTest(disabled=sym):
+                self.config.write_bytes(baseline)
+                self.assert_success(
+                    self.run_script("--strict", "--optimization-profile=server", f"--disable-symbols={sym}")
+                )
+                self.assert_values(IRQ_REMAP="n", X86_X2APIC="n", **{sym: "n"})
         self.config.write_bytes(self.original)
         self.prepare_baseline(IOMMU_SUPPORT="y", IRQ_REMAP="y", X86_X2APIC="n")
         self.assert_success(

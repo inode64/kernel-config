@@ -4943,10 +4943,21 @@ class KernelConfig:
         self.set_value(mode, "2")
 
     def x2apic(self):
-        if not self.enabled("HYPERVISOR_GUEST") and (
-            ("IOMMU_SUPPORT" in self.defined and not self.enabled("IOMMU_SUPPORT")) or not self.available("IRQ_REMAP")
-        ):
+        if "X86_X2APIC" not in self.defined or self.refused("X86_X2APIC") or "X86_X2APIC" in self.protected:
             return
+        if not self.enabled("HYPERVISOR_GUEST"):
+            if (
+                ("IOMMU_SUPPORT" in self.defined and not self.enabled("IOMMU_SUPPORT"))
+                or self.refused("IRQ_REMAP")
+                or not self.available("IRQ_REMAP")
+            ):
+                return
+            if not self.enabled("IRQ_REMAP"):
+                if "IRQ_REMAP" in self.protected:
+                    return
+                if any(unmet_terms(expr, self.values | {"IRQ_REMAP": "y"}) for expr in self.depends["X86_X2APIC"]):
+                    return
+                self.enable("IRQ_REMAP")
         self.prefer("X86_X2APIC")
 
     def fast_defaults(self):
@@ -5737,8 +5748,6 @@ class KernelConfig:
             self.set_value("NR_CPUS", str(n))
         if o.HOST_TYPE != "none":
             self.guest(o.HOST_TYPE)
-        if o.NATIVE_CPU not in ("auto", "on") and (o.OPTIMIZATION_PROFILE != "none" or o.HOST_TYPE in GUESTS):
-            self.x2apic()
         if o.PLATFORM_DRIVERS == "auto" and (not o.NATIVE_ARCH or "PLATFORM_DRIVERS" in self.supplied):
             self.platform_drivers()
 
@@ -6100,6 +6109,9 @@ class KernelConfig:
             self.native_arch()
         if o.NATIVE_CPU in ("on", "auto"):
             self.acceleration()
+        elif o.OPTIMIZATION_PROFILE != "none" or o.HOST_TYPE in GUESTS:
+            # Explicit overrides can remove IOMMU support or a prerequisite of IRQ_REMAP.
+            self.x2apic()
         if o.OPTIMIZATION_PROFILE != "none":
             # It needs BPF_SYSCALL, which an application can enable after the profile.
             self.prefer("BPF_JIT_ALWAYS_ON")
