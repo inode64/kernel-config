@@ -4136,10 +4136,26 @@ config HID_LED
                 )
                 self.assert_symbol("CRYPTO_AES_NI_INTEL", expected)
                 self.assert_symbol("X86_NATIVE_CPU", "y" if "--native-cpu=on" in args else "n")
+        # Linux 7.3 defines CRYPTO_LIB_AES_XTS, yet aesni-intel still provides VAES/AVX512 bulk modes.
         self.add_symbols("CRYPTO_LIB_AES_XTS", kind="tristate")
         self.set_baseline_symbols(X86="y", MODULES="y", CRYPTO="y", CRYPTO_AES="y", CRYPTO_AES_NI_INTEL="n")
         self.assert_success(self.run_script("--strict", "--native-cpu=auto", env=env))
+        self.assert_symbol("CRYPTO_AES_NI_INTEL", "m")
+        # Linux 7.4+ moves bulk skciphers to libaes and aesni-intel selects CRYPTO_XTS while keeping GCM.
+        self.add_symbols("CRYPTO_GCM", "CRYPTO_XTS", kind="tristate")
+        (self.tree / "arch/x86/crypto/Kconfig").write_text(
+            'config CRYPTO_AES_NI_INTEL\n\ttristate "AES-GCM"\n\tdepends on X86\n\tselect CRYPTO_XTS\n'
+        )
+        self.set_baseline_symbols(
+            X86="y", MODULES="y", CRYPTO="y", CRYPTO_AES="y", CRYPTO_GCM="n", CRYPTO_AES_NI_INTEL="n"
+        )
+        self.assert_success(self.run_script("--strict", "--native-cpu=auto", env=env))
         self.assert_symbol("CRYPTO_AES_NI_INTEL", "n")
+        self.set_baseline_symbols(
+            X86="y", MODULES="y", CRYPTO="y", CRYPTO_AES="y", CRYPTO_GCM="y", CRYPTO_AES_NI_INTEL="n"
+        )
+        self.assert_success(self.run_script("--strict", "--native-cpu=auto", env=env))
+        self.assert_symbol("CRYPTO_AES_NI_INTEL", "m")
 
     def test_native_aes_requires_evidence_from_every_cpu(self):
         self.add_symbols("X86", "MODULES", "CRYPTO", "CRYPTO_AES")

@@ -6227,18 +6227,22 @@ class KernelConfig:
             ("CRYPTO_CRC32C_INTEL", "sse4_2", "CRYPTO_CRC32C"),
             ("CRYPTO_CRCT10DIF_PCLMUL", "pclmulqdq", "CRC_T10DIF"),
         ):
-            if flag == "aes" and "CRYPTO_LIB_AES_XTS" in self.defined:
-                print("    (bulk AES acceleration is provided by libaes in this kernel)")
-                continue
             if sym in self.protected or self.refused(sym) or sym not in self.defined:
                 continue
+            # From Linux 7.4 ECB/CBC/CTR/XCTR/XTS moved to libaes and aesni-intel selects CRYPTO_XTS
+            # for backwards compatibility while still providing VAES/AES-NI acceleration for AES-GCM.
+            gcm_only = sym == "CRYPTO_AES_NI_INTEL" and any(
+                name == "CRYPTO_AES_NI_INTEL" for name, _ in self.selectors["CRYPTO_XTS"]
+            )
+            needed = (requires, "CRYPTO_GCM") if gcm_only else (requires,)
             if (
                 self.enabled("KMSAN")
                 or self.value("CRYPTO") == "n"
-                or self.value(requires) == "n"
+                or any(self.value(dep) == "n" for dep in needed)
                 or not self.available(sym)
             ):
-                print(f"    ({sym} skipped: {requires}/crypto dependencies are disabled or KMSAN is enabled)")
+                missing = "/".join(needed)
+                print(f"    ({sym} skipped: {missing}/crypto dependencies are disabled or KMSAN is enabled)")
             elif self.has_flag(flag):
                 self.loadable(sym, f"CPU flag {flag} on every visible CPU")
             else:

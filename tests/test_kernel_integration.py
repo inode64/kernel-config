@@ -1508,10 +1508,16 @@ class KernelIntegrationTests(unittest.TestCase):
 
     def test_real_native_aes_acceleration_and_overrides(self):
         self.use_native_host()
-        modern = "CRYPTO_LIB_AES_XTS" in self.symbols
+        gcm_only = "select CRYPTO_XTS" in (self.tree / "arch/x86/crypto/Kconfig").read_text(errors="replace")
         no_native = self.known(X86_NATIVE_CPU="n")
         self.prepare_baseline(
-            MODULES="y", CRYPTO="y", CRYPTO_AES="y", CRYPTO_AES_NI_INTEL="n", DM_CRYPT="n", **no_native
+            MODULES="y",
+            CRYPTO="y",
+            CRYPTO_AES="y",
+            CRYPTO_GCM="y",
+            CRYPTO_AES_NI_INTEL="n",
+            DM_CRYPT="n",
+            **no_native,
         )
         args: tuple[str, ...] = ("--strict", "--optimization-profile=server", "--applications=cryptsetup")
         self.assert_success(self.run_script(*args))
@@ -1521,7 +1527,7 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_success(self.run_script(*args, "--dry-run"))
         self.assertEqual(self.config.read_bytes(), before)
         self.assert_success(self.run_script(*args))
-        self.assert_values(CRYPTO_AES="y", CRYPTO_AES_NI_INTEL="n" if modern else "m", DM_CRYPT="y", X86_NATIVE_CPU="n")
+        self.assert_values(CRYPTO_AES="y", CRYPTO_AES_NI_INTEL="m", DM_CRYPT="y", X86_NATIVE_CPU="n")
         self.assert_repeat_changes_nothing(*args)
         self.assert_success(self.run_script(*args, "--enable-symbols=CRYPTO_AES_NI_INTEL"))
         self.assert_values(CRYPTO_AES_NI_INTEL="y")
@@ -1529,12 +1535,30 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_values(CRYPTO_AES_NI_INTEL="n")
         self.assert_success(self.run_script(*args, "--protected-config-symbols=CRYPTO_AES_NI_INTEL"))
         self.assert_values(CRYPTO_AES_NI_INTEL="n")
+        if gcm_only:
+            # x86_64_defconfig selects GCM through both mac80211 and IPv6 ESP.
+            self.config.write_bytes(self.original)
+            self.prepare_baseline(
+                MAC80211="n",
+                INET6_ESP="n",
+                MODULES="y",
+                CRYPTO="y",
+                CRYPTO_AES="y",
+                CRYPTO_GCM="n",
+                CRYPTO_AES_NI_INTEL="n",
+                **no_native,
+            )
+            self.assert_success(self.run_script("--strict", "--native-cpu=auto"))
+            self.assert_values(CRYPTO_AES_NI_INTEL="n")
         if not no_native:
             return
+        self.prepare_baseline(
+            MODULES="y", CRYPTO="y", CRYPTO_AES="y", CRYPTO_GCM="y", CRYPTO_AES_NI_INTEL="n", **no_native
+        )
         self.assert_success(self.run_script("--strict", "--native-cpu=on"))
-        self.assert_values(X86_NATIVE_CPU="y", CRYPTO_AES_NI_INTEL="n" if modern else "m")
+        self.assert_values(X86_NATIVE_CPU="y", CRYPTO_AES_NI_INTEL="m")
         self.assert_success(self.run_script("--strict", "--native-cpu=off"))
-        self.assert_values(X86_NATIVE_CPU="n", CRYPTO_AES_NI_INTEL="n" if modern else "m")
+        self.assert_values(X86_NATIVE_CPU="n", CRYPTO_AES_NI_INTEL="m")
 
     def test_real_profile_enables_network_scaling(self):
         self.prepare_baseline(PCPU_DEV_REFCNT="n", BQL="n", RPS="n", RFS_ACCEL="n")

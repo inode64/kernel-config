@@ -397,10 +397,13 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
     Missing or incomplete CPU information skips the request. This works on
     Intel and AMD x86 CPUs; the driver chooses its AES-NI/VAES implementation
     at runtime. Existing built-ins stay built-in; otherwise it is a module when
-    supported. `KMSAN` builds are excluded. On kernels with `CRYPTO_LIB_AES_XTS`,
-    libaes already provides the accelerated bulk modes and needs no extra
-    driver request. On older trees that still have the arch-specific crypto
-    modules (see [Kernel Version Compatibility](#kernel-version-compatibility)),
+    supported. `KMSAN` builds are excluded. Through Linux 7.3 `aesni-intel`
+    provides the VAES/AES-NI bulk modes (`ecb`, `cbc`, `ctr`, `xctr`, `xts`
+    and `gcm`). From Linux 7.4 the non-AEAD modes moved to `CRYPTO_AES` and
+    `aesni-intel` selects `CRYPTO_XTS` while keeping AES-GCM acceleration, so
+    on 7.4+ the request also requires `CRYPTO_GCM` to be enabled. On older
+    trees that still have the arch-specific crypto modules (see
+    [Kernel Version Compatibility](#kernel-version-compatibility)),
     `pclmulqdq`, `ssse3` and `sse4_2` similarly enable
     `CRYPTO_GHASH_CLMUL_NI_INTEL`, `CRYPTO_POLYVAL_CLMUL_NI`,
     `CRYPTO_SHA1_SSSE3`, `CRYPTO_SHA256_SSSE3`, `CRYPTO_SHA512_SSSE3`,
