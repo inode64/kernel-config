@@ -4646,6 +4646,15 @@ class KernelConfig:
             seen.add(name)
             yield name
 
+    def block_selectors(self, blocked):
+        """Also block drivers that would select a forbidden symbol, even indirectly."""
+        pending = list(blocked)
+        while pending:
+            for selector in self.selectors_of(pending.pop(), enabled=False):
+                if selector not in blocked:
+                    blocked.add(selector)
+                    pending.append(selector)
+
     def unselected(self, targets):
         planned = set(targets) - self.protected
         # Keeping an enabled selector can in turn keep the symbols it selects.
@@ -6170,6 +6179,9 @@ class KernelConfig:
         if os.getenv("CROSS_COMPILE") or not self.x86:
             print("    (local x86 detection skipped for cross compilation or a non-x86 target)")
             return
+        blocked = {s for s, value in self.overrides.items() if value == "n"}
+        blocked.update(s for s in self.protected if self.value(s) == "n")
+        self.block_selectors(blocked)
         if self.has_flag("x2apic"):
             self.x2apic()
         if self.has_flag("fred"):
@@ -6227,7 +6239,7 @@ class KernelConfig:
             ("CRYPTO_CRC32C_INTEL", "sse4_2", "CRYPTO_CRC32C"),
             ("CRYPTO_CRCT10DIF_PCLMUL", "pclmulqdq", "CRC_T10DIF"),
         ):
-            if sym in self.protected or self.refused(sym) or sym not in self.defined:
+            if sym in self.protected or sym in blocked or sym not in self.defined:
                 continue
             # From Linux 7.4 ECB/CBC/CTR/XCTR/XTS moved to libaes and aesni-intel selects CRYPTO_XTS
             # for backwards compatibility while still providing VAES/AES-NI acceleration for AES-GCM.
@@ -6362,14 +6374,7 @@ class KernelConfig:
         ):
             if control in self.supplied and control not in self.native_allowed:
                 blocked.update(s for s in self.types if s.startswith(prefixes))
-        # A selector would override a protected or explicitly disabled dependency,
-        # unless the select's own condition is off.
-        pending = list(blocked)
-        while pending:
-            for selector in self.selectors_of(pending.pop(), enabled=False):
-                if selector not in blocked:
-                    blocked.add(selector)
-                    pending.append(selector)
+        self.block_selectors(blocked)
         candidates: dict[str, tuple[str, str]] = {}
 
         def add(sym, evidence, kind="symbol"):

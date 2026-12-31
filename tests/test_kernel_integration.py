@@ -1536,6 +1536,10 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_success(self.run_script(*args, "--protected-config-symbols=CRYPTO_AES_NI_INTEL"))
         self.assert_values(CRYPTO_AES_NI_INTEL="n")
         if gcm_only:
+            self.config.write_bytes(self.original)
+            self.prepare_baseline(CRYPTO_AES="y", CRYPTO_GCM="y", CRYPTO_AES_NI_INTEL="n", CRYPTO_XTS="n")
+            self.assert_success(self.run_script("--strict", "--native-cpu=auto", "--disable-symbols=CRYPTO_XTS"))
+            self.assert_values(CRYPTO_AES_NI_INTEL="n", CRYPTO_XTS="n")
             # x86_64_defconfig selects GCM through both mac80211 and IPv6 ESP.
             self.config.write_bytes(self.original)
             self.prepare_baseline(

@@ -400,8 +400,9 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
     supported. `KMSAN` builds are excluded. Through Linux 7.3 `aesni-intel`
     provides the VAES/AES-NI bulk modes (`ecb`, `cbc`, `ctr`, `xctr`, `xts`
     and `gcm`). From Linux 7.4 the non-AEAD modes moved to `CRYPTO_AES` and
-    `aesni-intel` selects `CRYPTO_XTS` while keeping AES-GCM acceleration, so
-    on 7.4+ the request also requires `CRYPTO_GCM` to be enabled. On older
+    `aesni-intel` selects `CRYPTO_XTS` and `CRYPTO_CBC` while keeping AES-GCM
+    acceleration. On 7.4+ the request requires `CRYPTO_GCM` and is skipped
+    if either selected mode is explicitly disabled or protected while off. On older
     trees that still have the arch-specific crypto modules (see
     [Kernel Version Compatibility](#kernel-version-compatibility)),
     `pclmulqdq`, `ssse3` and `sse4_2` similarly enable

@@ -4142,18 +4142,22 @@ config HID_LED
         self.assert_success(self.run_script("--strict", "--native-cpu=auto", env=env))
         self.assert_symbol("CRYPTO_AES_NI_INTEL", "m")
         # Linux 7.4+ moves bulk skciphers to libaes and aesni-intel selects CRYPTO_XTS while keeping GCM.
-        self.add_symbols("CRYPTO_GCM", "CRYPTO_XTS", kind="tristate")
+        self.add_symbols("CRYPTO_GCM", "CRYPTO_XTS", "CRYPTO_CBC", kind="tristate")
         (self.tree / "arch/x86/crypto/Kconfig").write_text(
-            'config CRYPTO_AES_NI_INTEL\n\ttristate "AES-GCM"\n\tdepends on X86\n\tselect CRYPTO_XTS\n'
+            'config CRYPTO_AES_NI_INTEL\n\ttristate "AES-GCM"\n\tdepends on X86\n\tselect CRYPTO_XTS\n\tselect CRYPTO_CBC\n'
         )
         self.set_baseline_symbols(
             X86="y", MODULES="y", CRYPTO="y", CRYPTO_AES="y", CRYPTO_GCM="n", CRYPTO_AES_NI_INTEL="n"
         )
         self.assert_success(self.run_script("--strict", "--native-cpu=auto", env=env))
         self.assert_symbol("CRYPTO_AES_NI_INTEL", "n")
-        self.set_baseline_symbols(
-            X86="y", MODULES="y", CRYPTO="y", CRYPTO_AES="y", CRYPTO_GCM="y", CRYPTO_AES_NI_INTEL="n"
-        )
+        self.set_baseline_symbols(CRYPTO_GCM="y", CRYPTO_AES_NI_INTEL="n", CRYPTO_XTS="n", CRYPTO_CBC="n")
+        for override in ("--disable-symbols=CRYPTO_CBC", "--protected-config-symbols=CRYPTO_XTS"):
+            with self.subTest(override=override):
+                self.config.write_text(self.baseline)
+                self.assert_success(self.run_script("--strict", "--native-cpu=auto", override, env=env))
+                self.assert_symbol("CRYPTO_AES_NI_INTEL", "n")
+        self.config.write_text(self.baseline)
         self.assert_success(self.run_script("--strict", "--native-cpu=auto", env=env))
         self.assert_symbol("CRYPTO_AES_NI_INTEL", "m")
 
