@@ -65,7 +65,7 @@ class DefinitionTests(unittest.TestCase):
 
     def test_bash_completes_options_and_values(self):
         for line, offered in {
-            "--thp-": ["--thp-shmem"],
+            "--thp-": ["--thp-shmem", "--thp-tmpfs"],
             "--dry-run --bash": ["--bash-completion"],
             "--thp a": ["always"],
             "--thp=": kernel_config.CHOICES["THP"].split(),

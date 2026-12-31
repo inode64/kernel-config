@@ -2876,6 +2876,7 @@ Options:
   --tick-mode VALUE
   --thp VALUE
   --thp-shmem VALUE
+  --thp-tmpfs VALUE
   --lru-gen VALUE
   --zswap VALUE
   --zswap-compressor VALUE
@@ -2968,6 +2969,7 @@ Notes:
   --tick-mode accepts: keep, periodic, idle, full (default: keep).
   --thp accepts: keep, off, always, madvise, never (default: keep).
   --thp-shmem accepts: keep, never, always, within_size, advise (default: keep).
+  --thp-tmpfs accepts: keep, never, always, within_size, advise (default: keep).
   --lru-gen accepts: keep, on, off (default: keep).
   --zswap accepts: keep, on, off (default: keep).
   --zswap-compressor accepts: keep, lzo, lz4, lz4hc, zstd, deflate, 842 (default: keep).
@@ -3044,6 +3046,7 @@ class Options:
     TICK_MODE: Literal["keep", "periodic", "idle", "full"] = "keep"
     THP: Literal["keep", "off", "always", "madvise", "never"] = "keep"
     THP_SHMEM: Literal["keep", "never", "always", "within_size", "advise"] = "keep"
+    THP_TMPFS: Literal["keep", "never", "always", "within_size", "advise"] = "keep"
     LRU_GEN: KeepOnOff = "keep"
     ZSWAP: KeepOnOff = "keep"
     ZSWAP_COMPRESSOR: Literal["keep", "lzo", "lz4", "lz4hc", "zstd", "deflate", "842"] = "keep"
@@ -3385,6 +3388,8 @@ def validate_options(o: Options) -> None:
             raise ValueError(f"{name}=off conflicts with {name}_COMPRESSOR={compressor}")
     if o.THP == "off" and o.THP_SHMEM != "keep":
         raise ValueError(f"THP=off conflicts with THP_SHMEM={o.THP_SHMEM}")
+    if o.THP == "off" and o.THP_TMPFS != "keep":
+        raise ValueError(f"THP=off conflicts with THP_TMPFS={o.THP_TMPFS}")
     o.preempt = o.PREEMPT_MODE if o.PREEMPTION == "keep" else o.PREEMPTION
     o.balancing = o.NUMA_BALANCING_MODE if o.NUMA_BALANCING == "keep" else o.NUMA_BALANCING
     if o.preempt == "rt":
@@ -3392,6 +3397,8 @@ def validate_options(o: Options) -> None:
             raise ValueError(f"PREEMPTION=rt conflicts with THP={o.THP}")
         if o.THP_SHMEM != "keep":
             raise ValueError(f"PREEMPTION=rt conflicts with THP_SHMEM={o.THP_SHMEM}")
+        if o.THP_TMPFS != "keep":
+            raise ValueError(f"PREEMPTION=rt conflicts with THP_TMPFS={o.THP_TMPFS}")
         if o.balancing == "on":
             raise ValueError("PREEMPTION=rt conflicts with NUMA balancing=on")
     if o.IOMMU_DOMAIN != "keep" and o.IOMMU_SUPPORT == "off":
@@ -4414,13 +4421,16 @@ class KernelConfig:
             elif self.require(selected):
                 self.request("TRANSPARENT_HUGEPAGE")
                 self.choice(selected)
-        if o.THP_SHMEM != "keep":
-            prefix = "TRANSPARENT_HUGEPAGE_SHMEM_HUGE_"
-            selected = prefix + o.THP_SHMEM.upper()
-            if self.require("TRANSPARENT_HUGEPAGE " + selected):
-                self.forget(prefix)
-                self.request("TRANSPARENT_HUGEPAGE")
-                self.choice(selected)
+        for setting, prefix in (
+            (o.THP_SHMEM, "TRANSPARENT_HUGEPAGE_SHMEM_HUGE_"),
+            (o.THP_TMPFS, "TRANSPARENT_HUGEPAGE_TMPFS_HUGE_"),
+        ):
+            if setting != "keep":
+                selected = prefix + setting.upper()
+                if self.require("TRANSPARENT_HUGEPAGE " + selected):
+                    self.forget(prefix)
+                    self.request("TRANSPARENT_HUGEPAGE")
+                    self.choice(selected)
         self.toggle("LRU_GEN", o.LRU_GEN)
         self.toggle("LRU_GEN_ENABLED", o.LRU_GEN)
         if (o.ZSWAP != "keep" or o.ZSWAP_COMPRESSOR != "keep") and self.require("ZSWAP"):
@@ -5082,8 +5092,9 @@ class KernelConfig:
                 self.enable("WQ_POWER_EFFICIENT_DEFAULT")
         self.prefer("SLUB_CPU_PARTIAL")
         self.select("TRANSPARENT_HUGEPAGE_MADVISE")
-        # The madvise policy only reaches memfd and other shared memory when shmem follows the hint too.
+        # The madvise policy only reaches memfd, shmem and tmpfs mounts when both defaults follow the hint too.
         self.select("TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE")
+        self.select("TRANSPARENT_HUGEPAGE_TMPFS_HUGE_ADVISE")
         self.enable("PERSISTENT_HUGE_ZERO_FOLIO RSEQ_SLICE_EXTENSION")
         if o.ZSWAP != "off":
             self.enable("ZSWAP_SHRINKER_DEFAULT_ON")

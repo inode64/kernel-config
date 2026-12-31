@@ -1294,6 +1294,19 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_success(self.run_script("--strict", "--thp-shmem=always"))
         self.assert_values(TRANSPARENT_HUGEPAGE="y", **{prefix + "ALWAYS": "y"})
 
+    def test_real_tmpfs_thp_profile_default_and_override(self):
+        prefix = "TRANSPARENT_HUGEPAGE_TMPFS_HUGE_"
+        self.need(prefix + "ADVISE")
+        self.prepare_baseline(TRANSPARENT_HUGEPAGE="y", **{prefix + "ADVISE": "n", prefix + "NEVER": "y"})
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
+        self.assert_values(**{prefix + "ADVISE": "y", prefix + "NEVER": "n"})
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server", "--thp-tmpfs=within_size"))
+        self.assert_values(**{prefix + "WITHIN_SIZE": "y", prefix + "ADVISE": "n"})
+        self.config.write_bytes(self.original)
+        self.prepare_baseline(TRANSPARENT_HUGEPAGE="n")
+        self.assert_success(self.run_script("--strict", "--thp-tmpfs=always"))
+        self.assert_values(TRANSPARENT_HUGEPAGE="y", **{prefix + "ALWAYS": "y"})
+
     def test_real_profile_enables_bpf_jit_and_always_on(self):
         self.prepare_baseline(BPF_SYSCALL="y", BPF_JIT="n", BPF_JIT_ALWAYS_ON="n")
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))

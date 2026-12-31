@@ -1062,6 +1062,40 @@ class ScriptTests(unittest.TestCase):
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
         self.assertNotIn("SHMEM_HUGE", self.config.read_text())
 
+    def test_thp_tmpfs_selects_one_policy_and_follows_profile_and_conflicts(self):
+        modes = ["never", "always", "within_size", "advise"]
+        prefix = "TRANSPARENT_HUGEPAGE_TMPFS_HUGE_"
+        self.add_symbols("TRANSPARENT_HUGEPAGE", "TRANSPARENT_HUGEPAGE_MADVISE")
+        self.add_choice(*(prefix + mode.upper() for mode in modes))
+        self.set_baseline_symbols(TRANSPARENT_HUGEPAGE="n")
+        for mode in modes:
+            with self.subTest(mode=mode):
+                self.assert_success(self.run_script("--strict", f"--thp-tmpfs={mode}"))
+                self.assert_symbol("TRANSPARENT_HUGEPAGE", "y")
+                for other in modes:
+                    self.assert_symbol(prefix + other.upper(), "y" if other == mode else "n")
+        for profile in ("server", "desktop"):
+            with self.subTest(profile=profile):
+                self.set_baseline_symbols(TRANSPARENT_HUGEPAGE="y", **{prefix + "NEVER": "y", prefix + "ADVISE": "n"})
+                self.assert_success(self.run_script("--strict", f"--optimization-profile={profile}"))
+                self.assert_symbol(prefix + "ADVISE", "y")
+                self.assert_symbol(prefix + "NEVER", "n")
+        for args in (("--thp=off", "--thp-tmpfs=advise"), ("--preemption=rt", "--thp-tmpfs=advise")):
+            with self.subTest(args=args):
+                result = self.run_script("--strict", *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("THP_TMPFS=advise", result.stderr)
+
+    def test_thp_tmpfs_is_rejected_on_trees_without_the_choice(self):
+        self.add_symbols("TRANSPARENT_HUGEPAGE", "TRANSPARENT_HUGEPAGE_MADVISE")
+        self.set_baseline_symbols(TRANSPARENT_HUGEPAGE="n")
+        result = self.run_script("--strict", "--thp-tmpfs=advise")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CONFIG_TRANSPARENT_HUGEPAGE_TMPFS_HUGE_ADVISE is not defined", result.stderr)
+        self.assert_untouched()
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
+        self.assertNotIn("TMPFS_HUGE", self.config.read_text())
+
     def test_lru_gen_support_and_default(self):
         self.add_symbols("LRU_GEN", "LRU_GEN_ENABLED")
         for mode, value in [("on", "y"), ("off", "n")]:
@@ -4970,6 +5004,7 @@ config HID_LED
             "TRANSPARENT_HUGEPAGE",
             "TRANSPARENT_HUGEPAGE_MADVISE",
             "TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE",
+            "TRANSPARENT_HUGEPAGE_TMPFS_HUGE_ADVISE",
             "PERSISTENT_HUGE_ZERO_FOLIO",
         )
         for option in ("--thp=off", "--preemption=rt", "--preempt-mode=rt"):
@@ -4981,7 +5016,7 @@ config HID_LED
                     option,
                     env={
                         "DROP_SYMBOLS": "PERSISTENT_HUGE_ZERO_FOLIO TRANSPARENT_HUGEPAGE_MADVISE "
-                        "TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE"
+                        "TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE TRANSPARENT_HUGEPAGE_TMPFS_HUGE_ADVISE"
                     },
                 )
                 self.assert_success(result)

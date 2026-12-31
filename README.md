@@ -298,14 +298,14 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
     It disables `NO_PAGE_MAPCOUNT`, still marked EXPERIMENTAL in 7.2, and `RT_GROUP_SCHED` (default `n`): with it, `SCHED_FIFO`/`SCHED_RR` tasks outside the root cgroup fail until each group is given an RT budget, which breaks systemd services and containers that request real-time priority. A host that budgets RT time per cgroup (`docker run --cpu-rt-runtime`) passes `--enable-symbols=RT_GROUP_SCHED`.
     Memory error recovery: `MEMORY_FAILURE` (and `ACPI_APEI_MEMORY_FAILURE` with APEI), so an uncorrectable error in a user page, such as a VM's RAM, kills its owner instead of panicking the host; `RAS_CEC` also soft-offlines pages with repeated corrected errors when `DEBUG_FS` is enabled, which Kconfig requires (`--all-optimizations` prunes it; rasdaemon can do that offlining instead). Both follow the final state of APEI and `DEBUG_FS`, including what an application profile such as `rasdaemon` turns on.
     THP defaults to `madvise`: QEMU marks guest RAM with `MADV_HUGEPAGE`, so virtual machines keep huge pages, while databases that ask for THP off are not forced into them.
-    Shared memory follows the same rule on Linux 6.19+ (`TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE`): the internal shmem mount behind memfd, System V and shared anonymous memory, where QEMU places guest RAM it shares with vhost-user backends such as virtiofsd, allocates huge pages only for mappings that ask with `MADV_HUGEPAGE`. Older kernels only have the `shmem_enabled` sysfs knob for this.
+    Shared memory follows the same rule on Linux 6.19+ (`TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE`): the internal shmem mount behind memfd, System V and shared anonymous memory, where QEMU places guest RAM it shares with vhost-user backends such as virtiofsd, allocates huge pages only for mappings that ask with `MADV_HUGEPAGE`. It also selects `TRANSPARENT_HUGEPAGE_TMPFS_HUGE_ADVISE`, from the same release, for mounted `tmpfs` filesystems such as `/dev/shm`. Older kernels only have the `shmem_enabled` sysfs knob and the `huge=` mount option for this.
     From Linux 7.2, when `HUGETLBFS` is enabled, it turns `HUGETLB_PAGE_OPTIMIZE_VMEMMAP_DEFAULT_ON` on. That frees about 28 KiB of `struct page` memory per 2 MB hugepage. The profile does not enable HugeTLB just to get that saving; `--applications=qemu` is what turns `HUGETLBFS` on for a KVM host. `--disable-symbols=HUGETLB_PAGE_OPTIMIZE_VMEMMAP_DEFAULT_ON` still wins. Trees older than 7.2 keep the default off.
     It disables `RCU_NOCB_CPU_DEFAULT_ALL`. Offloading callbacks on every CPU adds a kthread per CPU and increases `call_rcu()` overhead and context-switch rates (`kernel/rcu/Kconfig` says to leave it off when unsure). Fedora and RHEL build `RCU_NOCB_CPU` but leave this option off, so `rcu_nocbs=` and `nohz_full=` still choose the CPUs. The profile does not request `RCU_NOCB_CPU`: it depends on `RCU_EXPERT` or `NO_HZ_FULL`, and `NO_HZ_FULL` selects it. An existing `RCU_EXPERT` baseline keeps its own value. `profiles/server-kvm-host.py` still disables `RCU_NOCB_CPU_DEFAULT_ALL` explicitly so a baseline from an older run, which enabled it, converges even when a trailing `--disable-symbols` replaces that list.
 
   - `desktop`
     Prioritizes interactivity:
     full preemption when supported, `PREEMPT_DYNAMIC` when supported, `NO_HZ_IDLE`, `SCHED_AUTOGROUP`, and a high timer rate preference (`HZ_1000`, then `HZ_300`, `HZ_250`, `HZ_100`).
-    For THP defaults, it selects `TRANSPARENT_HUGEPAGE_MADVISE` and `TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE` when available.
+    For THP defaults, it selects `TRANSPARENT_HUGEPAGE_MADVISE`, `TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE` and `TRANSPARENT_HUGEPAGE_TMPFS_HUGE_ADVISE` (both Linux 6.19+) when available.
     It also enables `SCHED_CACHE` and Multi-Gen LRU when supported, and `PSI` as `server` does.
     It enables `UCLAMP_TASK_GROUP` when the CPU controller and per-task uclamp
     are available, exposing `cpu.uclamp.min`/`cpu.uclamp.max` for cgroup performance
@@ -669,6 +669,7 @@ All controls in this table default to `keep`: they add no request of their own, 
 | `--tick-mode` | `keep`, `periodic`, `idle`, `full` | Selects exactly one of `HZ_PERIODIC`, `NO_HZ_IDLE`, or `NO_HZ_FULL`. |
 | `--thp` | `keep`, `off`, `always`, `madvise`, `never` | Controls transparent huge pages and their default policy. `off` removes support; `never` retains support with a disabled default. |
 | `--thp-shmem` | `keep`, `never`, `always`, `within_size`, `advise` | Selects the default huge page policy of the internal shmem mount (memfd, System V and shared anonymous memory; `TRANSPARENT_HUGEPAGE_SHMEM_HUGE_*`, Linux 6.19+) and enables transparent huge pages when they are off. It is independent of `--thp`, which governs anonymous memory, and does not change tmpfs mounts. |
+| `--thp-tmpfs` | `keep`, `never`, `always`, `within_size`, `advise` | Selects the default huge page policy of mounted `tmpfs` filesystems such as `/dev/shm` (`TRANSPARENT_HUGEPAGE_TMPFS_HUGE_*`, Linux 6.19+) and enables transparent huge pages when they are off. It is independent of `--thp` and `--thp-shmem`. |
 | `--lru-gen` | `keep`, `on`, `off` | Controls multigenerational LRU support and its default activation. |
 | `--zswap` | `keep`, `on`, `off` | `on` requests swap support, zswap, and default activation; `off` removes zswap support. |
 | `--zswap-compressor` | `keep`, `lzo`, `lz4`, `lz4hc`, `zstd`, `deflate`, `842` | Enables zswap support and selects its default compressor, overriding the optimization preset. On its own it does not turn zswap on at boot. |
@@ -682,11 +683,11 @@ All controls in this table default to `keep`: they add no request of their own, 
 
 An explicit unsupported request is reported; `--strict` prevents saving it. Kconfig remains responsible for architecture and compiler capabilities. The script does not force capability symbols such as `CC_HAS_ALLOC_TOKEN`; `typed` partitioning requires compiler support. From 7.2 it uses `KMALLOC_PARTITION_CACHES` and its mode choice rather than the transitional `RANDOM_KMALLOC_CACHES` symbol. NUMA balancing uses `NUMA_MIGRATION` where available and `MIGRATION` on older trees.
 
-RT preemption requires its existing architecture/`EXPERT` prerequisites and disables incompatible THP and NUMA balancing requests. Explicit RT plus enabled THP, `--thp-shmem` or NUMA balancing is rejected before editing. Dynamic preemption is a separate setting; an unsupported combination is diagnosed after `olddefconfig`. Full tickless operation still needs the appropriate boot configuration.
+RT preemption requires its existing architecture/`EXPERT` prerequisites and disables incompatible THP and NUMA balancing requests. Explicit RT plus enabled THP, `--thp-shmem`, `--thp-tmpfs` or NUMA balancing is rejected before editing. Dynamic preemption is a separate setting; an unsupported combination is diagnosed after `olddefconfig`. Full tickless operation still needs the appropriate boot configuration.
 
-RT or `--thp=off` also supersedes profile requests for the persistent huge zero folio and the shmem huge page default. Selecting `--tick-mode=idle` or `periodic` allows Kconfig to remove profile RCU offload settings when `RCU_EXPERT` is disabled. Explicit symbol overrides still apply last and remain subject to strict validation.
+RT or `--thp=off` also supersedes profile requests for the persistent huge zero folio and the shmem/tmpfs huge page defaults. Selecting `--tick-mode=idle` or `periodic` allows Kconfig to remove profile RCU offload settings when `RCU_EXPERT` is disabled. Explicit symbol overrides still apply last and remain subject to strict validation.
 
-`--zram=module` requires existing module support. Specifying only a zram compressor preserves an existing module; otherwise it requests built-in zram. Specifying a compressor together with `--zram=off` or `--zswap=off` is rejected, and so is `--thp-shmem` together with `--thp=off`. `--numa-balancing=on` also conflicts with NUMA support resolved to `off`.
+`--zram=module` requires existing module support. Specifying only a zram compressor preserves an existing module; otherwise it requests built-in zram. Specifying a compressor together with `--zram=off` or `--zswap=off` is rejected, and so are `--thp-shmem` and `--thp-tmpfs` together with `--thp=off`. `--numa-balancing=on` also conflicts with NUMA support resolved to `off`.
 
 These options change kernel build configuration and defaults. They do not create swap devices, change running sysctls, select a live network qdisc, or edit boot arguments.
 
@@ -1347,8 +1348,9 @@ removed later:
 Symbols that only exist in newer trees are no-ops on older kernels: among others,
 `PREEMPT_LAZY` and `AMD_3D_VCACHE` 6.13+, `CRC_OPTIMIZATIONS` 6.14+, `NO_PAGE_MAPCOUNT` and `DETECT_HUNG_TASK_BLOCKER` 6.15+,
 `X86_NATIVE_CPU` 6.16+, `NETFILTER_XTABLES_LEGACY` 6.17+, `PERSISTENT_HUGE_ZERO_FOLIO` 6.18+,
-`TRANSPARENT_HUGEPAGE_SHMEM_HUGE_*` 6.19+, `RSEQ_SLICE_EXTENSION` 7.0+, `NUMA_MIGRATION` 7.1+,
-`SCHED_CACHE` and `KMALLOC_PARTITION_*` 7.2+, `CHECK_WX` and `PNFS_BLOCK_LAYOUT` 7.4+.
+`TRANSPARENT_HUGEPAGE_SHMEM_HUGE_*` and `TRANSPARENT_HUGEPAGE_TMPFS_HUGE_*` 6.19+, `RSEQ_SLICE_EXTENSION` 7.0+, `NUMA_MIGRATION` 7.1+,
+`SCHED_CACHE` and `KMALLOC_PARTITION_*` 7.2+,
+`CHECK_WX` and `PNFS_BLOCK_LAYOUT` 7.4+.
 `PNFS_BLOCK_LAYOUT` is the pNFS block-volume prompt. Through 7.3 `PNFS_BLOCK` had no prompt and defaulted to `NFS_V4`, so the script turns the new option on when that baseline value is enabled and the new option has not been set. `PNFS_SCSI_LAYOUT` keeps its own default.
 
 ### HugeTLB vmemmap optimization before 7.2
