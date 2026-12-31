@@ -5030,7 +5030,7 @@ class KernelConfig:
             "CC_OPTIMIZE_FOR_PERFORMANCE CGROUPS CPU_IDLE CPU_IDLE_GOV_TEO CPU_ISOLATION JUMP_LABEL "
             "RSEQ SCHED_CLUSTER SCHED_MC SCHED_MC_PRIO SCHED_SMT"
         )
-        self.disable("CC_OPTIMIZE_FOR_SIZE SLUB_TINY")
+        self.disable("CC_OPTIMIZE_FOR_SIZE CGROUP_FAVOR_DYNMODS SLUB_TINY")
         # With both built in the kernel picks menu (rating 20) over TEO (rating 19).
         if (
             self.enabled("CPU_IDLE_GOV_TEO")
@@ -6137,9 +6137,15 @@ class KernelConfig:
         if o.OPTIMIZATION_PROFILE != "none":
             # It needs BPF_SYSCALL, which an application can enable after the profile.
             self.prefer("BPF_JIT_ALWAYS_ON")
+            if self.enabled("KEYS"):
+                self.prefer("KEYS_REQUEST_CACHE")
+            if self.value("FUSE_FS") != "n" and self.enabled("IO_URING"):
+                self.prefer("FUSE_IO_URING")
         if o.OPTIMIZATION_PROFILE == "server":
             # qemu can enable HUGETLBFS after the profile; HVO follows that result.
             self.hvo()
+            if self.enabled("PCI"):
+                self.prefer("PCIE_TPH")
         if o.OPTIMIZATION_PROFILE in ("server", "desktop", "realtime"):
             # The vendor filter and an explicit driver disable have already run.
             self.amd_pstate_mode()

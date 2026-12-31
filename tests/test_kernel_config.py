@@ -3024,6 +3024,73 @@ config HID_LED
         self.assert_success(self.run_script("--strict", "--host-type=qemu", "--iommu-support=off"))
         self.assert_symbol("X86_X2APIC", "y")
 
+    def test_profiles_tune_cgroup_keys_fuse_and_pcie_tph(self):
+        self.add_symbols(
+            "CGROUPS",
+            "CGROUP_FAVOR_DYNMODS",
+            "KEYS",
+            "KEYS_REQUEST_CACHE",
+            "IO_URING",
+            "PCI",
+            "PCIE_TPH",
+        )
+        self.add_symbols("FUSE_FS", kind="tristate")
+        self.add_kconfig("""
+            config FUSE_IO_URING
+            \tbool "FUSE over io_uring"
+            \tdepends on FUSE_FS && IO_URING
+        """)
+        self.set_baseline_symbols(
+            CGROUPS="y",
+            CGROUP_FAVOR_DYNMODS="y",
+            KEYS="y",
+            KEYS_REQUEST_CACHE="n",
+            FUSE_FS="m",
+            IO_URING="y",
+            FUSE_IO_URING="n",
+            PCI="y",
+            PCIE_TPH="n",
+        )
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
+        self.assert_symbol("CGROUP_FAVOR_DYNMODS", "n")
+        self.assert_symbol("KEYS_REQUEST_CACHE", "y")
+        self.assert_symbol("FUSE_IO_URING", "y")
+        self.assert_symbol("PCIE_TPH", "y")
+        # Desktop disables CGROUP_FAVOR_DYNMODS and enables KEYS/FUSE, but leaves PCIE_TPH alone.
+        self.set_baseline_symbols(
+            CGROUPS="y",
+            CGROUP_FAVOR_DYNMODS="y",
+            KEYS="y",
+            KEYS_REQUEST_CACHE="n",
+            FUSE_FS="m",
+            IO_URING="y",
+            FUSE_IO_URING="n",
+            PCI="y",
+            PCIE_TPH="n",
+        )
+        self.assert_success(self.run_script("--strict", "--optimization-profile=desktop"))
+        self.assert_symbol("CGROUP_FAVOR_DYNMODS", "n")
+        self.assert_symbol("KEYS_REQUEST_CACHE", "y")
+        self.assert_symbol("FUSE_IO_URING", "y")
+        self.assert_symbol("PCIE_TPH", "n")
+        # Disabling parents suppresses the dependent optimizations cleanly.
+        self.set_baseline_symbols(
+            CGROUPS="y",
+            CGROUP_FAVOR_DYNMODS="y",
+            KEYS="n",
+            KEYS_REQUEST_CACHE="n",
+            FUSE_FS="n",
+            IO_URING="y",
+            FUSE_IO_URING="n",
+            PCI="n",
+            PCIE_TPH="n",
+        )
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
+        self.assert_symbol("CGROUP_FAVOR_DYNMODS", "n")
+        self.assert_symbol("KEYS_REQUEST_CACHE", "n")
+        self.assert_symbol("FUSE_IO_URING", "n")
+        self.assert_symbol("PCIE_TPH", "n")
+
     def test_server_profile_selects_the_aspm_performance_policy(self):
         self.add_kconfig("""
             config PCI

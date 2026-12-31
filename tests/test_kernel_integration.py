@@ -1307,6 +1307,21 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_success(self.run_script("--strict", "--thp-tmpfs=always"))
         self.assert_values(TRANSPARENT_HUGEPAGE="y", **{prefix + "ALWAYS": "y"})
 
+    def test_real_profile_tunes_cgroup_keys_fuse_and_pcie_tph(self):
+        self.prepare_baseline(
+            CGROUPS="y",
+            CGROUP_FAVOR_DYNMODS="y",
+            KEYS="y",
+            KEYS_REQUEST_CACHE="n",
+            **self.known(FUSE_FS="m", IO_URING="y", FUSE_IO_URING="n", PCI="y", PCIE_TPH="n"),
+        )
+        self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
+        self.assert_values(
+            CGROUP_FAVOR_DYNMODS="n",
+            KEYS_REQUEST_CACHE="y",
+            **self.known(FUSE_IO_URING="y", PCIE_TPH="y"),
+        )
+
     def test_real_profile_enables_bpf_jit_and_always_on(self):
         self.prepare_baseline(BPF_SYSCALL="y", BPF_JIT="n", BPF_JIT_ALWAYS_ON="n")
         self.assert_success(self.run_script("--strict", "--optimization-profile=server"))
