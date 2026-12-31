@@ -4607,6 +4607,45 @@ config HID_LED
         for sym in ("X86_X2APIC", "X86_FRED", "INTEL_HFI_THERMAL", "X86_MCE", "INTEL_IDLE", "X86_INTEL_PSTATE"):
             self.assert_symbol(sym, "n")
 
+    def test_platform_drivers_detects_amd_3d_vcache(self):
+        self.add_symbols("X86", "X86_64", "ACPI", "MODULES", "X86_PLATFORM_DEVICES", "HWMON")
+        self.add_symbols("SENSORS_K10TEMP", kind="tristate")
+        env = self.make_host_root(
+            cpuinfo="processor : 0\nvendor_id : AuthenticAMD\ncpu family : 25\nmodel : 97\n",
+            acpi=("AMDI0101:00",),
+        )
+        self.set_baseline_symbols(
+            X86="y",
+            X86_64="y",
+            ACPI="y",
+            MODULES="y",
+            X86_PLATFORM_DEVICES="n",
+            HWMON="y",
+            SENSORS_K10TEMP="n",
+        )
+        args = ("--strict", "--platform-drivers=auto")
+        self.assert_success(self.run_script(*args, env=env))
+        self.assert_symbol("X86_PLATFORM_DEVICES", "n")
+        self.assertNotIn("AMD_3D_VCACHE", self.config.read_text())
+        self.add_symbols("AMD_3D_VCACHE", kind="tristate")
+        self.set_baseline_symbols(AMD_3D_VCACHE="n")
+        for option in (
+            "--disable-symbols=AMD_3D_VCACHE",
+            "--protected-config-symbols=AMD_3D_VCACHE",
+            "--disable-symbols=X86_PLATFORM_DEVICES",
+            "--protected-config-symbols=X86_PLATFORM_DEVICES",
+            "--disable-symbols=ACPI",
+        ):
+            with self.subTest(option=option):
+                self.config.write_text(self.baseline)
+                self.assert_success(self.run_script(*args, option, env=env))
+                self.assert_symbol("X86_PLATFORM_DEVICES", "n")
+                self.assert_symbol("AMD_3D_VCACHE", "n")
+        self.config.write_text(self.baseline)
+        self.assert_success(self.run_script(*args, env=env))
+        self.assert_symbol("X86_PLATFORM_DEVICES", "y")
+        self.assert_symbol("AMD_3D_VCACHE", "m")
+
     def test_native_compile_mode_keeps_toolchain_validation(self):
         self.add_symbols("X86", "CC_HAS_MARCH_NATIVE")
         self.add_kconfig("""

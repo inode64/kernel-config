@@ -5874,6 +5874,17 @@ class KernelConfig:
                             "MEMORY_FAILURE",
                         )
             add("SENSORS_K10TEMP", "cpuinfo vendor AuthenticAMD", "HWMON")
+            if (
+                self.enabled("X86_64")
+                and self.enabled("ACPI")
+                and self.available("AMD_3D_VCACHE")
+                and not any(
+                    self.refused(sym) or (sym in self.protected and self.value(sym) == "n")
+                    for sym in ("ACPI", "X86_PLATFORM_DEVICES", "AMD_3D_VCACHE")
+                )
+                and (vcache := acpi("AMDI0101"))
+            ):
+                add("AMD_3D_VCACHE", f"{vcache} (AMD 3D V-Cache performance optimizer)", "X86_PLATFORM_DEVICES")
         return parents, drivers
 
     def platform_drivers(self):

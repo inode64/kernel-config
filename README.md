@@ -770,7 +770,7 @@ These options change kernel build configuration and defaults. They do not create
   - ACPI `ACPI000D` (ACPI 4.0 power meter): `SENSORS_ACPI_POWER` plus the IPMI set, because `_PMM` reads an IPMI OperationRegion; without `acpi_ipmi` the kernel logs `No handler for Region [POWR] [IPMI]` on every hwmon read.
   - `dmi/id/sys_vendor` HP/HPE: `HP_ILO`, `HP_WATCHDOG` (confirmed by PCI `103c:3306`/`103c:3307` when visible). Dell: `DCDBAS`, `DELL_SMBIOS`. Supermicro: nothing beyond IPMI.
   - With ECC evidence: Intel host bridge (PCI class `0600`, the device ids handled by `ie31200_edac`): `EDAC_IE31200`; Xeon families by CPU model: `EDAC_SBRIDGE`, `EDAC_SKX`, `EDAC_I10NM` (including Ice Lake-X/D and Snow Ridge). AMD family 0fh+: `EDAC_AMD64`, plus `AMD_ATL` on Zen when the target tree provides it. AMD `EDAC_DECODE_MCE` is requested independently of DRAM ECC because CPU/cache machine checks remain useful. The CPU vendor follows `CPU_VENDOR_FILTER` when set, so the two never contradict each other.
-  - Intel SMBus (class `0c05`): `I2C_I801`. Intel LPC/eSPI bridge (class `0601`): `ITCO_WDT` (plus `LPC_ICH` when `EXPERT=y`; hpwdt and iTCO can coexist). AMD/ATI/Hygon FCH SMBus (`1022:790b`, `1022:780b`, `1d94:790b`, `1002:4385`): `I2C_PIIX4` and `SP5100_TCO` (because `sp5100_tco` does not bind as a `pci_driver`). CPU sensors: `SENSORS_CORETEMP` (plus `X86_PKG_TEMP_THERMAL` when every visible CPU advertises `pts` and `NET`/`X86_THERMAL_VECTOR` are enabled) or `SENSORS_K10TEMP`.
+  - Intel SMBus (class `0c05`): `I2C_I801`. Intel LPC/eSPI bridge (class `0601`): `ITCO_WDT` (plus `LPC_ICH` when `EXPERT=y`; hpwdt and iTCO can coexist). AMD/ATI/Hygon FCH SMBus (`1022:790b`, `1022:780b`, `1d94:790b`, `1002:4385`): `I2C_PIIX4` and `SP5100_TCO` (because `sp5100_tco` does not bind as a `pci_driver`). AMD ACPI `AMDI0101`: `AMD_3D_VCACHE` (Linux 6.13+, 3D V-Cache CCD scheduling bias). CPU sensors: `SENSORS_CORETEMP` (plus `X86_PKG_TEMP_THERMAL` when every visible CPU advertises `pts` and `NET`/`X86_THERMAL_VECTOR` are enabled) or `SENSORS_K10TEMP`.
 
   EDAC, PCH, hwmon and watchdog detection is x86-only. `PROTECTED_CONFIG_SYMBOLS` and the explicit symbol lists still take precedence.
 
@@ -1345,7 +1345,7 @@ removed later:
 | `DEBUG_WX` | 7.3 | `CHECK_WX`. The baseline value is copied when `CHECK_WX` is still unset: the new option defaults to `STRICT_KERNEL_RWX`, so a check that was off would turn on and one that was on with strict RWX off would disappear |
 
 Symbols that only exist in newer trees are no-ops on older kernels: among others,
-`PREEMPT_LAZY` 6.13+, `CRC_OPTIMIZATIONS` 6.14+, `NO_PAGE_MAPCOUNT` and `DETECT_HUNG_TASK_BLOCKER` 6.15+,
+`PREEMPT_LAZY` and `AMD_3D_VCACHE` 6.13+, `CRC_OPTIMIZATIONS` 6.14+, `NO_PAGE_MAPCOUNT` and `DETECT_HUNG_TASK_BLOCKER` 6.15+,
 `X86_NATIVE_CPU` 6.16+, `NETFILTER_XTABLES_LEGACY` 6.17+, `PERSISTENT_HUGE_ZERO_FOLIO` 6.18+,
 `TRANSPARENT_HUGEPAGE_SHMEM_HUGE_*` 6.19+, `RSEQ_SLICE_EXTENSION` 7.0+, `NUMA_MIGRATION` 7.1+,
 `SCHED_CACHE` and `KMALLOC_PARTITION_*` 7.2+, `CHECK_WX` and `PNFS_BLOCK_LAYOUT` 7.4+.
