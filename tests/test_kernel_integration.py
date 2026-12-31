@@ -1506,6 +1506,19 @@ class KernelIntegrationTests(unittest.TestCase):
         self.assert_success(self.run_script(*args, "--optimization-profile=server"))
         self.assert_values(X86_X2APIC="n", X86_FRED="n")
 
+    def test_real_native_hfi_respects_thermal_netlink(self):
+        host = self.use_native_host()
+        (host / "proc/cpuinfo").write_text("processor : 0\nvendor_id : GenuineIntel\nflags : hfi\n")
+        # The package temperature driver also selects THERMAL_NETLINK on newer kernels.
+        self.prepare_baseline(X86_PKG_TEMP_THERMAL="n", INTEL_HFI_THERMAL="n", THERMAL_NETLINK="n")
+        args = ("--strict", "--native-cpu=auto")
+        for option in ("--disable-symbols=THERMAL_NETLINK", "--protected-config-symbols=THERMAL_NETLINK"):
+            with self.subTest(option=option):
+                self.assert_success(self.run_script(*args, option))
+                self.assert_values(INTEL_HFI_THERMAL="n", THERMAL_NETLINK="n")
+        self.assert_success(self.run_script(*args))
+        self.assert_values(INTEL_HFI_THERMAL="y", THERMAL_NETLINK="y")
+
     def test_real_native_aes_acceleration_and_overrides(self):
         self.use_native_host()
         gcm_only = "select CRYPTO_XTS" in (self.tree / "arch/x86/crypto/Kconfig").read_text(errors="replace")

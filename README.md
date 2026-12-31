@@ -411,7 +411,10 @@ References: [kernel initramfs format](https://www.kernel.org/doc/html/latest/dri
     `CRYPTO_CRC32C_INTEL` and `CRYPTO_CRCT10DIF_PCLMUL` only when the
     corresponding base algorithm is already enabled. See the [upstream migration notes](https://github.com/torvalds/linux/blob/master/arch/x86/crypto/Kconfig).
   - **CPU facilities:** `x2apic` enables `X86_X2APIC` when the APIC/remapping or
-    guest dependencies hold; `fred` enables `X86_FRED`; `mce` together with `mca`
+    guest dependencies hold; `fred` enables `X86_FRED`; `hfi`
+    on Intel CPUs enables `INTEL_HFI_THERMAL` when `THERMAL` and its networking
+    and thermal-vector dependencies are enabled. Disabling `THERMAL_NETLINK`
+    or protecting it while off skips HFI. `mce` together with `mca`
     enables machine-check handling and the detected Intel/AMD MCE extension; and
     (unless `PRUNE_HARDENING` is active) `umip`, `pku` and `user_shstk` enable
     `X86_UMIP` (when visible), `X86_INTEL_MEMORY_PROTECTION_KEYS` and

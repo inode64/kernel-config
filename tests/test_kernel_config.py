@@ -4510,8 +4510,12 @@ config HID_LED
             config X86_X2APIC
             \tbool "x2APIC"
             \tdepends on X86_64 && X86_LOCAL_APIC && (IRQ_REMAP || HYPERVISOR_GUEST)
+            config INTEL_HFI_THERMAL
+            \tbool "Intel Hardware Feedback Interface"
+            \tdepends on NET && CPU_SUP_INTEL && X86_THERMAL_VECTOR
         """)
-        env = self.make_host_root(cpuinfo="processor : 0\nvendor_id : GenuineIntel\nflags : x2apic fred mce mca\n")
+        self.add_symbols("THERMAL", "NET", "CPU_SUP_INTEL", "X86_THERMAL_VECTOR")
+        env = self.make_host_root(cpuinfo="processor : 0\nvendor_id : GenuineIntel\nflags : x2apic fred hfi mce mca\n")
         freq = self.root / "host/sys/devices/system/cpu/cpufreq/policy0"
         freq.mkdir(parents=True)
         (freq / "scaling_driver").write_text("intel_pstate\n")
@@ -4527,6 +4531,11 @@ config HID_LED
             HYPERVISOR_GUEST="n",
             X86_X2APIC="n",
             X86_FRED="n",
+            THERMAL="y",
+            NET="y",
+            CPU_SUP_INTEL="y",
+            X86_THERMAL_VECTOR="y",
+            INTEL_HFI_THERMAL="n",
             X86_MCE="n",
             X86_MCE_INTEL="n",
             CPU_FREQ="n",
@@ -4540,6 +4549,7 @@ config HID_LED
         for sym in (
             "X86_X2APIC",
             "X86_FRED",
+            "INTEL_HFI_THERMAL",
             "X86_MCE",
             "X86_MCE_INTEL",
             "CPU_FREQ",
@@ -4550,11 +4560,14 @@ config HID_LED
             self.assert_symbol(sym, "y")
         self.config.write_bytes(original)
         self.assert_success(
-            self.run_script(*args, "--disable-symbols=X86_X2APIC,X86_FRED,CPU_FREQ,CPU_IDLE,X86_MCE", env=env)
+            self.run_script(
+                *args, "--disable-symbols=X86_X2APIC,X86_FRED,INTEL_HFI_THERMAL,CPU_FREQ,CPU_IDLE,X86_MCE", env=env
+            )
         )
         for sym in (
             "X86_X2APIC",
             "X86_FRED",
+            "INTEL_HFI_THERMAL",
             "CPU_FREQ",
             "CPU_IDLE",
             "X86_MCE",
@@ -4568,7 +4581,7 @@ config HID_LED
         (freq / "scaling_driver").unlink()
         (idle / "current_driver").unlink()
         self.assert_success(self.run_script(*args, "--optimization-profile=server", env=env))
-        for sym in ("X86_X2APIC", "X86_FRED", "X86_MCE", "INTEL_IDLE", "X86_INTEL_PSTATE"):
+        for sym in ("X86_X2APIC", "X86_FRED", "INTEL_HFI_THERMAL", "X86_MCE", "INTEL_IDLE", "X86_INTEL_PSTATE"):
             self.assert_symbol(sym, "n")
 
     def test_native_compile_mode_keeps_toolchain_validation(self):

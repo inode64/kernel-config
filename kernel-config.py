@@ -6186,6 +6186,13 @@ class KernelConfig:
             self.x2apic()
         if self.has_flag("fred"):
             self.prefer("X86_FRED")
+        if (
+            self.has_flag("hfi")
+            and self.vendor == "intel"
+            and self.enabled("THERMAL")
+            and "INTEL_HFI_THERMAL" not in blocked
+        ):
+            self.prefer("INTEL_HFI_THERMAL")
         if not self.options.PRUNE_HARDENING:
             if self.has_flag("umip") and self.prompts["X86_UMIP"]:
                 self.prefer("X86_UMIP")
