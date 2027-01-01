@@ -72,6 +72,28 @@ Debian. On other distributions, use the sources of Linux 6.12 or later that you 
 [requirements](#requirements). There are more [examples](#examples) for desktops, virtualization hosts and file
 servers, and [Output and Safety](#output-and-safety) tells what the script writes and when.
 
+### Gentoo
+
+The [inode64 overlay](https://github.com/inode64/inode64-overlay), which is in the official list of repositories, has the latest release. As root:
+
+```bash
+emerge --ask --noreplace app-eselect/eselect-repository dev-vcs/git
+eselect repository enable inode64-overlay
+emaint sync -r inode64-overlay
+echo 'sys-kernel/kernel-config ~amd64' >> /etc/portage/package.accept_keywords/kernel-config
+emerge --ask sys-kernel/kernel-config
+```
+
+The command is `kernel-config`. The [profiles](#reusable-desktop-example) and `download-kconfig.py` are in
+`/usr/share/kernel-config`. With the sources of your kernel in `/usr/src/linux` and its `.config` there, see what would
+change for a server. Kconfig tests the compiler in that directory, so run it as root or on a copy that you can write:
+
+```bash
+kernel-config --dry-run --strict --optimization-profile=server --host-type=auto \
+  --prune-old-hw --prune-radios /usr/src/linux > plan.txt
+less plan.txt
+```
+
 See [SECURITY.md](SECURITY.md) for private vulnerability reports and guidance on sharing configurations.
 To check the installed packages before you build a kernel, see [glus doctor](https://github.com/inode64/glus).
 
