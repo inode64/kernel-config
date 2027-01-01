@@ -84,6 +84,8 @@ echo 'sys-kernel/kernel-config ~amd64' >> /etc/portage/package.accept_keywords/k
 emerge --ask sys-kernel/kernel-config
 ```
 
+That installs the latest release. To build the current `main` branch instead, accept `sys-kernel/kernel-config **`.
+
 The command is `kernel-config`. The [profiles](#reusable-desktop-example) and `download-kconfig.py` are in
 `/usr/share/kernel-config`. With the sources of your kernel in `/usr/src/linux` and its `.config` there, see what would
 change for a server. Kconfig tests the compiler in that directory, so run it as root or on a copy that you can write:
