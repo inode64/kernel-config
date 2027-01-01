@@ -21,14 +21,22 @@ not have. Kconfig would turn it on again in silence, because IMA selects it: ker
 It works by groups and by what the machine shows, so most of the drivers stay. `--all-optimizations`, the widest
 preset, turns off 482 options of the same configuration.
 
+Try the [three worked examples](examples/README.md) with a stock Linux configuration. Compare a QEMU guest,
+a desktop and a Docker host with WireGuard, inspect the diffs and reproduce a strict validation failure.
+The examples include measured changes for [v1.0.1](https://github.com/inode64/kernel-config/releases/tag/v1.0.1).
+See the [changelog](CHANGELOG.md) for the differences between releases.
+
 ## Quick start
 
-On Debian 13, as your own user. kernel-config is one Python file that uses only the standard library, and the kernel
-sources take 1.7 GB:
+On Debian 13, start in an empty directory as your own user. kernel-config is one Python file that uses only
+the standard library. The kernel sources take 1.7 GB. Check the download before running the script.
 
 ```bash
 sudo apt install linux-source dwarves curl    # dwarves keeps the BTF data that the configuration of Debian asks for
-curl -fLO https://github.com/inode64/kernel-config/releases/latest/download/kernel-config.py
+release=https://github.com/inode64/kernel-config/releases/latest/download
+curl -fLO "$release/kernel-config.py" &&
+  curl -fLO "$release/SHA256SUMS" &&
+  sha256sum --check SHA256SUMS
 tar -xf /usr/src/linux-source-6.12.tar.xz
 cp /boot/config-$(uname -r) linux-source-6.12/.config
 ```
@@ -48,11 +56,12 @@ python3 kernel-config.py --strict --initramfs-generator=none --optimization-prof
   --host-type=auto --prune-old-hw --prune-radios linux-source-6.12
 ```
 
-It ends with the name of the backup and the `diff` command that shows the changes. To go back, restore that backup, by
-its name if there is more than one:
+It ends with the name of the backup and the `diff` command that shows the changes. To go back, paste the exact
+path printed after `Backup:` at the prompt.
 
 ```bash
-cp linux-source-6.12/.config.bak.* linux-source-6.12/.config
+read -r -p 'Backup path: ' backup
+cp -- "$backup" linux-source-6.12/.config
 ```
 
 Then build and install the kernel as you always do, and keep the current one in the boot menu until the new one has
@@ -63,9 +72,8 @@ Debian. On other distributions, use the sources of Linux 6.12 or later that you 
 [requirements](#requirements). There are more [examples](#examples) for desktops, virtualization hosts and file
 servers, and [Output and Safety](#output-and-safety) tells what the script writes and when.
 
-The kernels of the production servers that its author maintains are configured with it. The [changelog](CHANGELOG.md)
-tells what each version changes, and [SECURITY.md](SECURITY.md) how to report a vulnerability in private. To check the
-installed packages before you build a kernel, see [glus doctor](https://github.com/inode64/glus).
+See [SECURITY.md](SECURITY.md) for private vulnerability reports and guidance on sharing configurations.
+To check the installed packages before you build a kernel, see [glus doctor](https://github.com/inode64/glus).
 
 ## What It Does
 

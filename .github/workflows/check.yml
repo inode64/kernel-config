@@ -91,3 +91,5 @@ jobs:
           make -C "linux-$LINUX" x86_64_defconfig
       - name: Run the integration tests
         run: make test-integration KERNEL_TEST_SRCDIR="$RUNNER_TEMP/linux-$LINUX"
+      - name: Compare the three example configurations
+        run: examples/compare.sh "$RUNNER_TEMP/linux-$LINUX"

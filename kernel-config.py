@@ -21,7 +21,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Any, Literal, get_args, get_origin, get_type_hints
+from typing import Any, Literal, NotRequired, TypedDict, get_args, get_origin, get_type_hints
 
 # Initramfs compression, boot images and root device coverage
 
@@ -482,6 +482,22 @@ print(json.dumps({"version":d.version,"default":defaults.get("cpio_compression")
     return json.loads(result.stdout)
 
 
+class InitramfsEvidence(TypedDict):
+    generator: str
+    source: str
+    version: str
+    config: NotRequired[str]
+    compression: str | None
+    required_formats: list[str]
+    dynamic_formats: list[str]
+    needs_initrd: bool
+    issues: list[dict[str, str | bool]]
+    notes: list[str]
+    images: list[dict[str, Any]]
+    root: dict[str, Any] | None
+    cpu_microcode: NotRequired[str | None]
+
+
 class Inspector:
     def __init__(self, root, which=shutil.which, probe=ugrd_capabilities):
         self.root, self.which, self.probe = Path(root), which, probe
@@ -513,8 +529,8 @@ class Inspector:
         image="",
         compression="auto",
         boot_images=False,
-    ):
-        result = {
+    ) -> InitramfsEvidence:
+        result: InitramfsEvidence = {
             "generator": generator,
             "source": "",
             "version": "unknown",
@@ -529,7 +545,8 @@ class Inspector:
         }
         try:
             selected, source = self.generator(generator)
-            result.update(generator=selected, source=source)
+            result["generator"] = selected
+            result["source"] = source
             if selected == "none":
                 if config or compression != "auto":
                     raise Unknown("producer config/compression requires a generator")
@@ -546,8 +563,9 @@ class Inspector:
                     self.genkernel(result, config, compression)
         except (Unknown, OSError, ValueError, subprocess.SubprocessError) as exc:
             result["issues"].append(issue("unknown", str(exc)))
-        if result["compression"] in FORMATS:
-            result["required_formats"].append(result["compression"])
+        detected = result["compression"]
+        if detected is not None and detected in FORMATS:
+            result["required_formats"].append(detected)
         images = [(image, "supplied image")] if image else []
         if boot_images:
             # The bootloader passes these to every kernel, alongside any initramfs.
@@ -3979,7 +3997,7 @@ class KernelConfig:
         self.issues: list[str] = []
         self.overrides: dict[str, str] = {}
         self.required_initrd: list[str] = []
-        self.evidence: dict[str, Any] | None = None
+        self.evidence: InitramfsEvidence | None = None
         self.module_map: defaultdict[str, set[str]] | None = None
         self.ecc: str | None = None
 
